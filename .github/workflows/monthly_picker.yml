@@ -1,0 +1,42 @@
+name: Monthly TW Stock Picker
+
+on:
+  schedule:
+    - cron: '0 12 14 * *'
+  workflow_dispatch:
+
+jobs:
+  run-picker-and-email:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 下載程式碼
+        uses: actions/checkout@v4
+
+      - name: 設定 Python 環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安裝所需套件
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 執行台股選股程式
+        run: |
+          python free_tw_all_picker.py > result.txt
+
+      - name: 寄送選股結果 Email（含 CSV 附件）
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "【每月台股選股通知】上市櫃四因子 Top 5 零股清單"
+          to: ${{ secrets.MAIL_TO }}
+          from: "GitHub Stock Bot <${{ secrets.MAIL_USERNAME }}>"
+          body: file://result.txt
+          attachments: tw_all_free_picks.csv
