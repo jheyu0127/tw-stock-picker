@@ -213,12 +213,105 @@ output_cols = [
     "60日動能(%)", "綜合評分", "建議零股股數", "預估金額(元)"
 ]
 
+rename_map = {
+    "Market": "市場",
+    "Code": "代號",
+    "Name": "名稱",
+    "Close": "收盤價",
+    "PEratio": "本益比",
+}
+
+display_df = top_picks[output_cols].rename(columns=rename_map)
+
 print("\n4/4 === 最新免費版台股選股清單 ===")
 print(f"上櫃資料狀態: {tpex_status}")
 print(f"總預算: {BUDGET:,} 元 | 每檔配置: {per_stock_budget:,.0f} 元")
-print(top_picks[output_cols].rename(columns={
-    "Market": "市場", "Code": "代號", "Name": "名稱", "Close": "收盤價", "PEratio": "本益比"
-}).to_string(index=False))
+print(display_df.to_string(index=False))
 
-top_picks[output_cols].to_csv("tw_all_free_picks.csv", index=False, encoding="utf-8-sig")
-print("\n已匯出至 tw_all_free_picks.csv")
+# 1. 匯出 CSV
+display_df.to_csv("tw_all_free_picks.csv", index=False, encoding="utf-8-sig")
+
+# 2. 產生漂亮的 HTML 表格 Email 內文
+rows_html = ""
+for i, row in display_df.iterrows():
+    bg_color = "#ffffff" if len(rows_html) % 2 == 0 else "#f8fafc"
+    mom_val = row["60日動能(%)"]
+    mom_color = "#dc2626" if mom_val > 0 else ("#16a34a" if mom_val < 0 else "#334155")
+    rev_val = row["營收YoY(%)"]
+    rev_color = "#dc2626" if rev_val > 0 else "#334155"
+
+    rows_html += f"""
+      <tr style="background-color: {bg_color}; border-bottom: 1px solid #e2e8f0;">
+        <td style="padding: 10px 8px; text-align: center; color: #475569; font-size: 13px;">{row['市場']}</td>
+        <td style="padding: 10px 8px; text-align: center; font-weight: 600; color: #0f172a;">{row['代號']}</td>
+        <td style="padding: 10px 8px; text-align: left; font-weight: 600; color: #0f172a;">{row['名稱']}</td>
+        <td style="padding: 10px 8px; text-align: right;">{row['收盤價']:.2f}</td>
+        <td style="padding: 10px 8px; text-align: right;">{row['本益比']:.1f}</td>
+        <td style="padding: 10px 8px; text-align: right; color: {rev_color}; font-weight: 600;">{rev_val:+.1f}%</td>
+        <td style="padding: 10px 8px; text-align: right; color: {mom_color}; font-weight: 600;">{mom_val:+.1f}%</td>
+        <td style="padding: 10px 8px; text-align: right; color: #2563eb; font-weight: 600;">{row['綜合評分']:.3f}</td>
+        <td style="padding: 10px 8px; text-align: right; font-weight: 700; color: #0f172a;">{int(row['建議零股股數'])} 股</td>
+        <td style="padding: 10px 8px; text-align: right; color: #334155;">{int(row['預估金額(元)']):,} 元</td>
+      </tr>
+    """
+
+html_content = f"""
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans TC', sans-serif; background-color: #f1f5f9; padding: 20px; margin: 0;">
+  <div style="max-width: 760px; margin: 0 auto; background-color: #ffffff; border-radius: 10px; overflow: hidden; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);">
+    
+    <!-- 標題區塊 -->
+    <div style="background-color: #1e293b; color: #ffffff; padding: 20px 24px;">
+      <h2 style="margin: 0 0 6px 0; font-size: 20px;">📊 每月台股選股通知｜Top {TOP_N} 零股清單</h2>
+      <p style="margin: 0; font-size: 13px; color: #cbd5e1;">
+        策略：上市櫃四因子排名（營收動能 30% ／ 價值 25% ／ 價格動能 25% ／ 低波動 20%）
+      </p>
+    </div>
+
+    <!-- 摘要資訊列 -->
+    <div style="padding: 16px 24px; background-color: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 14px; color: #334155;">
+      <strong>總預算：</strong>{BUDGET:,} 元 &nbsp;|&nbsp;
+      <strong>每檔配置：</strong>{per_stock_budget:,.0f} 元 &nbsp;|&nbsp;
+      <strong>上櫃狀態：</strong>{tpex_status}
+    </div>
+
+    <!-- 選股表格（手機可左右滑動） -->
+    <div style="padding: 20px 24px; overflow-x: auto;">
+      <table style="width: 100%; border-collapse: collapse; min-width: 620px; font-size: 14px;">
+        <thead>
+          <tr style="background-color: #e2e8f0; color: #1e293b; font-size: 13px;">
+            <th style="padding: 10px 8px; text-align: center;">市場</th>
+            <th style="padding: 10px 8px; text-align: center;">代號</th>
+            <th style="padding: 10px 8px; text-align: left;">名稱</th>
+            <th style="padding: 10px 8px; text-align: right;">收盤價</th>
+            <th style="padding: 10px 8px; text-align: right;">本益比</th>
+            <th style="padding: 10px 8px; text-align: right;">營收YoY</th>
+            <th style="padding: 10px 8px; text-align: right;">60日動能</th>
+            <th style="padding: 10px 8px; text-align: right;">綜合評分</th>
+            <th style="padding: 10px 8px; text-align: right;">建議股數</th>
+            <th style="padding: 10px 8px; text-align: right;">預估金額</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows_html}
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 頁尾 -->
+    <div style="padding: 14px 24px; background-color: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; text-align: center;">
+      此信件由 GitHub Actions 自動排程寄出，隨信已附上完整 CSV 檔案（tw_all_free_picks.csv）。
+    </div>
+  </div>
+</body>
+</html>
+"""
+
+with open("report.html", "w", encoding="utf-8") as f:
+    f.write(html_content)
+
+print("\n已匯出至 tw_all_free_picks.csv 與 report.html")
