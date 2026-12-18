@@ -1,7 +1,8 @@
-name: Weekly TW Stock Picker
+name: Weekly TW Dual-Engine Stock Picker
 
 on:
   schedule:
+    # UTC 時間每週日 12:00 ＝ 台灣時間（UTC+8）每週日晚上 20:00
     - cron: '0 12 * * 0'
   workflow_dispatch:
 
@@ -13,6 +14,10 @@ jobs:
       - name: 下載程式碼
         uses: actions/checkout@v4
 
+      - name: 取得台北當日日期
+        id: tw_date
+        run: echo "today=$(TZ='Asia/Taipei' date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+
       - name: 設定 Python 環境
         uses: actions/setup-python@v5
         with:
@@ -23,11 +28,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: 執行台股選股程式
+      - name: 執行台股雙引擎量化程式 (v4.0)
         run: |
           python free_tw_all_picker.py
 
-      - name: 寄送 HTML 選股結果 Email（含 CSV 附件）
+      - name: 寄送 HTML 雙引擎週報（含 CSV 附件）
         uses: dawidd6/action-send-mail@v3
         with:
           server_address: smtp.gmail.com
@@ -35,7 +40,7 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "【每週台股量化選股】六因子 Top 4 零股清單"
+          subject: "【台股雙引擎週報 ${{ steps.tw_date.outputs.today }}】50% 0050擇時 + 50% 龍頭動能 Top 4"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Stock Bot <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://report.html
