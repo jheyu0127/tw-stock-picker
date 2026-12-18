@@ -9,6 +9,9 @@ on:
 jobs:
   run-picker-and-email:
     runs-on: ubuntu-latest
+    # 必須開啟寫入權限，Actions 才能把 history 檔案推送回 Repo
+    permissions:
+      contents: write
 
     steps:
       - name: 下載程式碼
@@ -45,3 +48,18 @@ jobs:
           from: "GitHub Stock Bot <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://report.html
           attachments: tw_all_free_picks.csv
+
+      - name: 自動存檔 CSV 至 history 資料夾並推送回 Repo
+        run: |
+          mkdir -p history
+          cp tw_all_free_picks.csv "history/picks_${{ steps.tw_date.outputs.today }}.csv"
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add "history/picks_${{ steps.tw_date.outputs.today }}.csv"
+          if ! git diff --staged --quiet; then
+            git commit -m "Archive weekly picks (${{ steps.tw_date.outputs.today }})"
+            git pull --rebase
+            git push
+          else
+            echo "今日存檔內容無變動，略過重複提交。"
+          fi
