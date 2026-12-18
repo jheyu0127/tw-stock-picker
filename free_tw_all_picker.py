@@ -490,11 +490,11 @@ html_content = f"""
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans TC', sans-serif; background-color: #f1f5f9; padding: 20px; margin: 0;">
   <div style="max-width: 1040px; margin: 0 auto; background-color: #ffffff; border-radius: 10px; overflow: hidden; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);">
     
-    <!-- 標題區塊 -->
+   <!-- 標題區塊 -->
     <div style="background-color: #1e293b; color: #ffffff; padding: 20px 24px;">
-      <h2 style="margin: 0 0 6px 0; font-size: 20px;">📊 每月台股前瞻選股通知｜六因子 Top {TOP_N} 零股清單</h2>
+      <h2 style="margin: 0 0 6px 0; font-size: 20px;">📊 我的台股量化選股月報｜Top {TOP_N} 零股清單</h2>
       <p style="margin: 0; font-size: 13px; color: #cbd5e1;">
-        營收加速 25% ／ 價值與殖利率 20% ／ 相對大盤強弱 20% ／ 法人籌碼 15% ／ 量能推升 10% ／ 低波動 10%
+        六因子綜合評分 ＋ 總經儀表板 ＋ Vol60 動態停損停利
       </p>
     </div>
 
