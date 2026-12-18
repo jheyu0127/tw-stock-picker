@@ -1,4 +1,5 @@
 import time
+import math
 import requests
 import pandas as pd
 import numpy as np
@@ -7,9 +8,16 @@ import yfinance as yf
 # ==========================================
 # 1. 參數設定區
 # ==========================================
-TOP_N = 5                 # 最終選出幾檔股票
+TOP_N = 4                 # 最終選出幾檔股票
 SHORTLIST_N = 50          # 第一階段挑出幾檔送給 yfinance 精算
-BUDGET = 100000           # 總預算（新台幣），用於計算建議零股股數
+BUDGET = 50000            # 總預算（新台幣），用於計算建議零股股數
+
+# 動態停損 / 停利參數（依據 Vol60 調整，預設風報比 1:2）
+SL_VOL_MULT = 1.5         # 停損標準差倍數（越大停損越寬）
+SL_DAYS_SCALE = 5         # 換算為約 5 個交易日（一週）的波動尺度
+SL_MIN_PCT = 0.05         # 停損下限：最少 5%
+SL_MAX_PCT = 0.15         # 停損上限：最多 15%
+TP_SL_RATIO = 2.0         # 停利 / 停損 風報比（2.0 代表停利距離是停損的 2 倍）
 
 WEIGHTS = {
     "rev_yoy": 0.30,      # 最新月營收年增率 (%)
@@ -187,7 +195,7 @@ shortlist["Vol60"] = vol_list
 shortlist = shortlist.dropna(subset=["Mom60", "Vol60"]).copy()
 
 # ==========================================
-# 7. 第二階段綜合評分與產出零股買進清單
+# 7. 第二階段綜合評分、動態停損停利與輸出報表
 # ==========================================
 shortlist["rank_mom"] = shortlist["Mom60"].rank(pct=True)
 shortlist["rank_low_vol"] = (-shortlist["Vol60"]).rank(pct=True)
@@ -202,6 +210,15 @@ shortlist["FinalScore"] = (
 top_picks = shortlist.sort_values("FinalScore", ascending=False).head(TOP_N).copy()
 per_stock_budget = BUDGET / TOP_N
 
+# 計算動態停損與停利比例（依 Vol60 波動率調整並限制在上下限內）
+top_picks["SL_pct"] = (top_picks["Vol60"] * math.sqrt(SL_DAYS_SCALE) * SL_VOL_MULT).clip(SL_MIN_PCT, SL_MAX_PCT)
+top_picks["TP_pct"] = top_picks["SL_pct"] * TP_SL_RATIO
+
+top_picks["動態停損價"] = (top_picks["Close"] * (1 - top_picks["SL_pct"])).round(2)
+top_picks["動態停利價"] = (top_picks["Close"] * (1 + top_picks["TP_pct"])).round(2)
+top_picks["停損幅度(%)"] = (top_picks["SL_pct"] * 100).round(1)
+top_picks["停利幅度(%)"] = (top_picks["TP_pct"] * 100).round(1)
+
 top_picks["建議零股股數"] = (per_stock_budget // top_picks["Close"]).astype(int)
 top_picks["預估金額(元)"] = (top_picks["建議零股股數"] * top_picks["Close"]).round(0).astype(int)
 top_picks["營收YoY(%)"] = top_picks["RevYoY"].round(1)
@@ -209,8 +226,10 @@ top_picks["60日動能(%)"] = (top_picks["Mom60"] * 100).round(1)
 top_picks["綜合評分"] = top_picks["FinalScore"].round(4)
 
 output_cols = [
-    "Market", "Code", "Name", "Close", "PEratio", "營收YoY(%)",
-    "60日動能(%)", "綜合評分", "建議零股股數", "預估金額(元)"
+    "Market", "Code", "Name", "Close",
+    "動態停損價", "停損幅度(%)", "動態停利價", "停利幅度(%)",
+    "PEratio", "營收YoY(%)", "60日動能(%)", "綜合評分",
+    "建議零股股數", "預估金額(元)"
 ]
 
 rename_map = {
@@ -223,7 +242,7 @@ rename_map = {
 
 display_df = top_picks[output_cols].rename(columns=rename_map)
 
-print("\n4/4 === 最新免費版台股選股清單 ===")
+print("\n4/4 === 最新免費版台股選股清單（含 Vol60 動態停損/停利）===")
 print(f"上櫃資料狀態: {tpex_status}")
 print(f"總預算: {BUDGET:,} 元 | 每檔配置: {per_stock_budget:,.0f} 元")
 print(display_df.to_string(index=False))
@@ -231,10 +250,10 @@ print(display_df.to_string(index=False))
 # 1. 匯出 CSV
 display_df.to_csv("tw_all_free_picks.csv", index=False, encoding="utf-8-sig")
 
-# 2. 產生漂亮的 HTML 表格 Email 內文
+# 2. 產生 HTML 表格 Email 內文
 rows_html = ""
-for i, row in display_df.iterrows():
-    bg_color = "#ffffff" if len(rows_html) % 2 == 0 else "#f8fafc"
+for idx, (_, row) in enumerate(display_df.iterrows()):
+    bg_color = "#ffffff" if idx % 2 == 0 else "#f8fafc"
     mom_val = row["60日動能(%)"]
     mom_color = "#dc2626" if mom_val > 0 else ("#16a34a" if mom_val < 0 else "#334155")
     rev_val = row["營收YoY(%)"]
@@ -245,8 +264,13 @@ for i, row in display_df.iterrows():
         <td style="padding: 10px 8px; text-align: center; color: #475569; font-size: 13px;">{row['市場']}</td>
         <td style="padding: 10px 8px; text-align: center; font-weight: 600; color: #0f172a;">{row['代號']}</td>
         <td style="padding: 10px 8px; text-align: left; font-weight: 600; color: #0f172a;">{row['名稱']}</td>
-        <td style="padding: 10px 8px; text-align: right;">{row['收盤價']:.2f}</td>
-        <td style="padding: 10px 8px; text-align: right;">{row['本益比']:.1f}</td>
+        <td style="padding: 10px 8px; text-align: right; font-weight: 600;">{row['收盤價']:.2f}</td>
+        <td style="padding: 10px 8px; text-align: right; color: #16a34a; font-weight: 600;">
+          {row['動態停損價']:.2f}<br><span style="font-size: 11px; font-weight: 400;">(-{row['停損幅度(%)']:.1f}%)</span>
+        </td>
+        <td style="padding: 10px 8px; text-align: right; color: #dc2626; font-weight: 600;">
+          {row['動態停利價']:.2f}<br><span style="font-size: 11px; font-weight: 400;">(+{row['停利幅度(%)']:.1f}%)</span>
+        </td>
         <td style="padding: 10px 8px; text-align: right; color: {rev_color}; font-weight: 600;">{rev_val:+.1f}%</td>
         <td style="padding: 10px 8px; text-align: right; color: {mom_color}; font-weight: 600;">{mom_val:+.1f}%</td>
         <td style="padding: 10px 8px; text-align: right; color: #2563eb; font-weight: 600;">{row['綜合評分']:.3f}</td>
@@ -262,13 +286,13 @@ html_content = f"""
   <meta charset="UTF-8">
 </head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans TC', sans-serif; background-color: #f1f5f9; padding: 20px; margin: 0;">
-  <div style="max-width: 760px; margin: 0 auto; background-color: #ffffff; border-radius: 10px; overflow: hidden; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);">
+  <div style="max-width: 860px; margin: 0 auto; background-color: #ffffff; border-radius: 10px; overflow: hidden; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);">
     
     <!-- 標題區塊 -->
     <div style="background-color: #1e293b; color: #ffffff; padding: 20px 24px;">
       <h2 style="margin: 0 0 6px 0; font-size: 20px;">📊 每月台股選股通知｜Top {TOP_N} 零股清單</h2>
       <p style="margin: 0; font-size: 13px; color: #cbd5e1;">
-        策略：上市櫃四因子排名（營收動能 30% ／ 價值 25% ／ 價格動能 25% ／ 低波動 20%）
+        策略：上市櫃四因子排名（營收 30% ／ 價值 25% ／ 動能 25% ／ 低波動 20%）＋ Vol60 動態停損停利（風報比 1:{int(TP_SL_RATIO)}）
       </p>
     </div>
 
@@ -276,19 +300,21 @@ html_content = f"""
     <div style="padding: 16px 24px; background-color: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 14px; color: #334155;">
       <strong>總預算：</strong>{BUDGET:,} 元 &nbsp;|&nbsp;
       <strong>每檔配置：</strong>{per_stock_budget:,.0f} 元 &nbsp;|&nbsp;
+      <strong>停損區間：</strong>{int(SL_MIN_PCT*100)}%～{int(SL_MAX_PCT*100)}% &nbsp;|&nbsp;
       <strong>上櫃狀態：</strong>{tpex_status}
     </div>
 
     <!-- 選股表格（手機可左右滑動） -->
     <div style="padding: 20px 24px; overflow-x: auto;">
-      <table style="width: 100%; border-collapse: collapse; min-width: 620px; font-size: 14px;">
+      <table style="width: 100%; border-collapse: collapse; min-width: 720px; font-size: 14px;">
         <thead>
           <tr style="background-color: #e2e8f0; color: #1e293b; font-size: 13px;">
             <th style="padding: 10px 8px; text-align: center;">市場</th>
             <th style="padding: 10px 8px; text-align: center;">代號</th>
             <th style="padding: 10px 8px; text-align: left;">名稱</th>
             <th style="padding: 10px 8px; text-align: right;">收盤價</th>
-            <th style="padding: 10px 8px; text-align: right;">本益比</th>
+            <th style="padding: 10px 8px; text-align: right;">動態停損</th>
+            <th style="padding: 10px 8px; text-align: right;">動態停利</th>
             <th style="padding: 10px 8px; text-align: right;">營收YoY</th>
             <th style="padding: 10px 8px; text-align: right;">60日動能</th>
             <th style="padding: 10px 8px; text-align: right;">綜合評分</th>
@@ -304,7 +330,7 @@ html_content = f"""
 
     <!-- 頁尾 -->
     <div style="padding: 14px 24px; background-color: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; text-align: center;">
-      此信件由 GitHub Actions 自動排程寄出，隨信已附上完整 CSV 檔案（tw_all_free_picks.csv）。
+      此信件由 GitHub Actions 自動排程寄出，隨信已附上完整 CSV 檔案（tw_all_free_picks.csv）。停損停利價係依最新收盤價與 Vol60 波動率推算，實際下單請依成交價微調。
     </div>
   </div>
 </body>
