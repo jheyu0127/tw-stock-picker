@@ -6,7 +6,64 @@ import datetime
 import numpy as np
 import pandas as pd
 import yfinance as yf
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
 
+
+def plot_equity_curve(curve_points: list[dict], output_path: str = "performance_chart.png"):
+    """輸出策略真實淨值 vs 0050 對照折線圖（以 100,000 元為起點）"""
+    cdf = pd.DataFrame(curve_points)
+    if len(cdf) < 2:
+        print("資料點不足，略過繪圖。")
+        return
+
+    fig, ax = plt.subplots(figsize=(10, 5.2), dpi=150)
+    fig.patch.set_facecolor("#ffffff")
+    ax.set_facecolor("#f8fafc")
+
+    dates = cdf["Date"]
+    strat = cdf["Strategy"]
+    bench = cdf["Bench0050"]
+
+    # 繪製雙線
+    ax.plot(dates, strat, label="Dual-Engine Strategy (v4.0)", color="#1d4ed8", linewidth=2.4, marker="o", markersize=5)
+    ax.plot(dates, bench, label="0050 Buy & Hold", color="#64748b", linewidth=2.0, linestyle="--", marker="s", markersize=4)
+
+    # 超額報酬區間著色（領先填淺藍、落後填淺紅）
+    ax.fill_between(dates, strat, bench, where=(strat >= bench), interpolate=True, color="#3b82f6", alpha=0.12)
+    ax.fill_between(dates, strat, bench, where=(strat < bench), interpolate=True, color="#ef4444", alpha=0.10)
+
+    # 基準線（初始本金 100,000 元）
+    ax.axhline(100000, color="#94a3b8", linewidth=1.0, linestyle=":")
+
+    # 標註最新一期數值
+    last_d = dates.iloc[-1]
+    last_s = strat.iloc[-1]
+    last_b = bench.iloc[-1]
+    ax.annotate(f"Strategy: {last_s:,.0f} ({(last_s/100000-1)*100:+.1f}%)",
+                xy=(last_d, last_s), xytext=(8, 6), textcoords="offset points",
+                fontsize=9, fontweight="bold", color="#1d4ed8")
+    ax.annotate(f"0050: {last_b:,.0f} ({(last_b/100000-1)*100:+.1f}%)",
+                xy=(last_d, last_b), xytext=(8, -12), textcoords="offset points",
+                fontsize=9, fontweight="bold", color="#475569")
+
+    # 座標軸與標題樣式
+    ax.set_title("Real-Time Equity Curve: Dual-Engine Strategy vs 0050", fontsize=13, fontweight="bold", color="#0f172a", pad=12)
+    ax.set_ylabel("Portfolio Value (TWD)", fontsize=10, color="#334155")
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{x:,.0f}"))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m-%d"))
+    fig.autofmt_xdate(rotation=25)
+
+    ax.grid(True, linestyle="--", alpha=0.4, color="#cbd5e1")
+    ax.legend(loc="upper left", frameon=True, facecolor="#ffffff", edgecolor="#e2e8f0")
+    ax.margins(x=0.12)  # 右側留白給最新數值標籤
+
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=150)
+    plt.close(fig)
+    print(f"已輸出淨值對照圖：{output_path}")
 warnings.filterwarnings("ignore")
 
 # ==========================================
@@ -110,7 +167,7 @@ def main():
     equity = 1.0
     bench_equity = 1.0
     prev_weights = {}  # {ticker: weight}
-
+curve_points = [{"Date": pd.to_datetime(snapshots[0][0]), "Strategy": 100000.0, "Bench0050": 100000.0}]
     for i, (start_str, df) in enumerate(snapshots):
         start_dt = pd.to_datetime(start_str)
         if i < len(snapshots) - 1:
@@ -221,7 +278,7 @@ def main():
         })
 
         prev_weights = curr_weights
-
+curve_points.append({"Date": end_dt, "Strategy": equity * 100000.0, "Bench0050": bench_equity * 100000.0})
     # ==========================================
     # 4. 輸出總績效統計與匯出 CSV
     # ==========================================
@@ -261,7 +318,7 @@ def main():
     if not s_df.empty:
         s_df.to_csv("performance_detail.csv", index=False, encoding="utf-8-sig")
     print("\n已匯出對帳報表：performance_summary.csv 與 performance_detail.csv")
-
+plot_equity_curve(curve_points, "performance_chart.png")
 
 if __name__ == "__main__":
     main()
