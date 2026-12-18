@@ -1,8 +1,8 @@
-name: Monthly TW Stock Picker
+name: Weekly TW Stock Picker
 
 on:
   schedule:
-    - cron: '0 12 14 * *'
+    - cron: '0 12 * * 0'
   workflow_dispatch:
 
 jobs:
@@ -35,7 +35,7 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "【Ian 的台股量化月報】六因子 Top 5 零股配置"
+          subject: "【每週台股量化選股】六因子 Top 4 零股清單"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Stock Bot <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://report.html
