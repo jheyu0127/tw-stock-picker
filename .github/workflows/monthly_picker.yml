@@ -35,7 +35,7 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "【每月台股選股通知】上市櫃四因子 Top 5 零股清單"
+          subject: "【Ian 的台股量化月報】六因子 Top 4 零股配置"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Stock Bot <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://report.html
