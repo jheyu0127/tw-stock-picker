@@ -25,9 +25,9 @@ jobs:
 
       - name: 執行台股選股程式
         run: |
-          python free_tw_all_picker.py > result.txt
+          python free_tw_all_picker.py
 
-      - name: 寄送選股結果 Email（含 CSV 附件）
+      - name: 寄送 HTML 選股結果 Email（含 CSV 附件）
         uses: dawidd6/action-send-mail@v3
         with:
           server_address: smtp.gmail.com
@@ -38,5 +38,5 @@ jobs:
           subject: "【每月台股選股通知】上市櫃四因子 Top 5 零股清單"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Stock Bot <${{ secrets.MAIL_USERNAME }}>"
-          body: file://result.txt
+          html_body: file://report.html
           attachments: tw_all_free_picks.csv
