@@ -8,7 +8,7 @@ import yfinance as yf
 # 1. 參數設定區
 # ==========================================
 TOP_N = 5                 # 最終選出幾檔股票
-SHORTLIST_N = 50          # 第一階段從上市櫃全市場挑出幾檔送給 yfinance 精算
+SHORTLIST_N = 50          # 第一階段挑出幾檔送給 yfinance 精算
 BUDGET = 100000           # 總預算（新台幣），用於計算建議零股股數
 
 WEIGHTS = {
@@ -23,12 +23,21 @@ HEADERS = {
 }
 
 # ==========================================
-# 2. 通用工具函式
+# 2. 通用工具函式（含自動重試）
 # ==========================================
-def fetch_json(url: str) -> pd.DataFrame:
-    resp = requests.get(url, headers=HEADERS, timeout=25)
-    resp.raise_for_status()
-    return pd.DataFrame(resp.json())
+def fetch_json(url: str, retries: int = 3, delay: int = 5) -> pd.DataFrame:
+    last_err = None
+    for attempt in range(1, retries + 1):
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=25)
+            resp.raise_for_status()
+            return pd.DataFrame(resp.json())
+        except requests.RequestException as e:
+            last_err = e
+            print(f"  [重試 {attempt}/{retries}] 抓取失敗：{url} -> {e}")
+            if attempt < retries:
+                time.sleep(delay)
+    raise last_err
 
 def to_num(series: pd.Series) -> pd.Series:
     return pd.to_numeric(
@@ -77,41 +86,47 @@ twse_r = pd.DataFrame({
 twse_all = twse_p.merge(twse_v, on="Code", how="inner").merge(twse_r, on="Code", how="inner")
 
 # ==========================================
-# 4. 讀取上櫃（TPEx）資料
+# 4. 讀取上櫃（TPEx）資料（含容錯降級）
 # ==========================================
 print("2/4 正在讀取上櫃（TPEx）開放資料...")
 tpex_base = "https://www.tpex.org.tw/openapi/v1"
+tpex_all = pd.DataFrame()
+tpex_status = "正常"
 
-df_tpex_p = fetch_json(f"{tpex_base}/tpex_mainboard_daily_close_quotes")
-df_tpex_v = fetch_json(f"{tpex_base}/tpex_mainboard_peratio_analysis")
-df_tpex_r = fetch_json(f"{tpex_base}/mopsfin_t187ap05_O")
+try:
+    df_tpex_p = fetch_json(f"{tpex_base}/tpex_mainboard_daily_close_quotes")
+    df_tpex_v = fetch_json(f"{tpex_base}/tpex_mainboard_peratio_analysis")
+    df_tpex_r = fetch_json(f"{tpex_base}/mopsfin_t187ap05_O")
 
-tpex_p = pd.DataFrame({
-    "Code": df_tpex_p[find_col(df_tpex_p, ["SecuritiesCompanyCode", "Code"])].astype(str).str.strip(),
-    "Name": df_tpex_p[find_col(df_tpex_p, ["CompanyName", "Name"])].astype(str).str.strip(),
-    "Close": to_num(df_tpex_p[find_col(df_tpex_p, ["Close", "ClosingPrice"])]),
-    "TradeVolume": to_num(df_tpex_p[find_col(df_tpex_p, ["TradingShares", "TradeVolume"])]),
-    "Market": "上櫃",
-    "Suffix": ".TWO",
-})
-tpex_p = tpex_p[tpex_p["Code"].str.fullmatch(r"\d{4}", na=False)]
+    tpex_p = pd.DataFrame({
+        "Code": df_tpex_p[find_col(df_tpex_p, ["SecuritiesCompanyCode", "Code"])].astype(str).str.strip(),
+        "Name": df_tpex_p[find_col(df_tpex_p, ["CompanyName", "Name"])].astype(str).str.strip(),
+        "Close": to_num(df_tpex_p[find_col(df_tpex_p, ["Close", "ClosingPrice"])]),
+        "TradeVolume": to_num(df_tpex_p[find_col(df_tpex_p, ["TradingShares", "TradeVolume"])]),
+        "Market": "上櫃",
+        "Suffix": ".TWO",
+    })
+    tpex_p = tpex_p[tpex_p["Code"].str.fullmatch(r"\d{4}", na=False)]
 
-tpex_v = pd.DataFrame({
-    "Code": df_tpex_v[find_col(df_tpex_v, ["SecuritiesCompanyCode", "Code"])].astype(str).str.strip(),
-    "PEratio": to_num(df_tpex_v[find_col(df_tpex_v, ["PriceEarningRatio", "PEratio"])]),
-    "DividendYield": to_num(df_tpex_v[find_col(df_tpex_v, ["YieldRatio", "DividendYield"])]),
-    "PBratio": to_num(df_tpex_v[find_col(df_tpex_v, ["PriceBookRatio", "PBratio"])]),
-})
+    tpex_v = pd.DataFrame({
+        "Code": df_tpex_v[find_col(df_tpex_v, ["SecuritiesCompanyCode", "Code"])].astype(str).str.strip(),
+        "PEratio": to_num(df_tpex_v[find_col(df_tpex_v, ["PriceEarningRatio", "PEratio"])]),
+        "DividendYield": to_num(df_tpex_v[find_col(df_tpex_v, ["YieldRatio", "DividendYield"])]),
+        "PBratio": to_num(df_tpex_v[find_col(df_tpex_v, ["PriceBookRatio", "PBratio"])]),
+    })
 
-tpex_r = pd.DataFrame({
-    "Code": df_tpex_r[find_col(df_tpex_r, ["公司代號", "SecuritiesCompanyCode"])].astype(str).str.strip(),
-    "RevYoY": to_num(df_tpex_r[find_col(df_tpex_r, ["營業收入-去年同月增減(%)"])]),
-})
+    tpex_r = pd.DataFrame({
+        "Code": df_tpex_r[find_col(df_tpex_r, ["公司代號", "SecuritiesCompanyCode"])].astype(str).str.strip(),
+        "RevYoY": to_num(df_tpex_r[find_col(df_tpex_r, ["營業收入-去年同月增減(%)"])]),
+    })
 
-tpex_all = tpex_p.merge(tpex_v, on="Code", how="inner").merge(tpex_r, on="Code", how="inner")
+    tpex_all = tpex_p.merge(tpex_v, on="Code", how="inner").merge(tpex_r, on="Code", how="inner")
+except Exception as e:
+    tpex_status = f"暫時無法連線（已略過上櫃，僅篩選上市）: {e}"
+    print(f"警告：{tpex_status}")
 
 # ==========================================
-# 5. 合併上市櫃股票池並執行第一階段快篩
+# 5. 合併股票池並執行第一階段快篩
 # ==========================================
 all_stocks = pd.concat([twse_all, tpex_all], ignore_index=True)
 
@@ -198,7 +213,8 @@ output_cols = [
     "60日動能(%)", "綜合評分", "建議零股股數", "預估金額(元)"
 ]
 
-print("\n4/4 === 最新免費版【上市＋上櫃】台股選股清單 ===")
+print("\n4/4 === 最新免費版台股選股清單 ===")
+print(f"上櫃資料狀態: {tpex_status}")
 print(f"總預算: {BUDGET:,} 元 | 每檔配置: {per_stock_budget:,.0f} 元")
 print(top_picks[output_cols].rename(columns={
     "Market": "市場", "Code": "代號", "Name": "名稱", "Close": "收盤價", "PEratio": "本益比"
