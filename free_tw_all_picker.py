@@ -258,7 +258,6 @@ mom60_0050 = (p0 / float(c0050.iloc[-61]) - 1.0) * 100
 mom120_0050 = (p0 / float(c0050.iloc[-120]) - 1.0) * 100
 bias60_0 = (p0 / ma60_0 - 1.0) * 100
 
-# 【5 年驗證主開關】嚴格只聽 0050 均線，避免拉積盤誤殺倉位
 if p0 >= ma60_0:
     pos_scale = 1.00
     target_sat_n = TOP_N
@@ -279,15 +278,13 @@ elif (p0 >= ma120_0) or (p0 >= ma20_0):
 else:
     pos_scale = 0.00
     target_sat_n = 0
-    switch_title = "🔴 空手避險模式（總倉位 0%）"
+    switch_title = "🔴 空手避險模式（總倉位 0%，附觀察名單）"
     switch_color = "#16a34a"
     switch_reason = f"0050 收盤 {p0:.2f} 同時跌破半年線 {ma120_0:.2f} 與月線 {ma20_0:.2f}，啟動長空頭防禦機制。"
-    switch_action = "建議 0050 核心與衛星龍頭全數出清，保留 100% 現金（100,000 元）靜待站回月線或半年線。"
+    switch_action = f"資金紀律維持 0% 投入（保留 100,000 元現金）；下方另列目前最強勢龍頭 Top {TOP_N} 作為觀察名單（建議股數為 0）。"
 
-# 輔助總經參考卡片（僅供人工判讀，不干擾主開關）
 ref_notes = []
 
-# 卡片 1：市場內部寬度
 if adv_ratio >= 0.55:
     br_title, br_color = "🟢 全面偏多", "#dc2626"
 elif adv_ratio >= 0.45:
@@ -298,7 +295,6 @@ br_detail = f"上漲 {adv_count} / 下跌 {dec_count}（{adv_ratio*100:.1f}%）"
 if p0 >= ma20_0 and adv_ratio < 0.40:
     ref_notes.append("⚠️ 市場寬度提醒：0050 站上月線但全市場逾六成個股收黑，呈現「拉積盤」結構，衛星個股切勿過度追價。")
 
-# 卡片 2：台幣匯率 TWD=X
 fx_title, fx_detail, fx_color = "無法取得", "—", "#64748b"
 c_fx = get_close_series("TWD=X", "3mo")
 if len(c_fx) >= 20:
@@ -313,7 +309,6 @@ if len(c_fx) >= 20:
         ref_notes.append("⚠️ 匯率提醒：台幣弱於月均線，留意潛在外資提款權值股之短線波動。")
     fx_detail = f"{p_fx:.2f}（相對月均 {fx_bias:+.2f}%）"
 
-# 卡片 3：美股科技 ^SOX + TSM
 us_title, us_detail, us_color = "無法取得", "—", "#64748b"
 c_sox = get_close_series("^SOX", "6mo")
 c_tsm = get_close_series("TSM", "6mo")
@@ -336,7 +331,6 @@ if us_parts:
         us_title, us_color = "🔴 半導體轉弱", "#16a34a"
         ref_notes.append("⚠️ 美股科技提醒：費半與台積電 ADR 均低於季線，電子權值開盤震盪機率升高。")
 
-# 卡片 4：全球風險情緒 ^VIX + ^TNX
 risk_title, risk_detail, risk_color = "無法取得", "—", "#64748b"
 c_vix = get_close_series("^VIX", "2mo")
 c_tnx = get_close_series("^TNX", "2mo")
@@ -362,7 +356,7 @@ if not ref_notes:
     ref_notes.append("✅ 外部總經與內部寬度皆無明顯異常背離，依 0050 主開關與月頻紀律執行即可。")
 
 # ==========================================
-# 5. 衛星部位：龍頭動能選股（僅在 pos_scale > 0 時執行）
+# 5. 衛星部位：龍頭動能選股（空手時改為產出觀察名單）
 # ==========================================
 all_stocks["TrustNet"] = all_stocks["TrustNet"].fillna(0)
 all_stocks["ForeignNet"] = all_stocks["ForeignNet"].fillna(0)
@@ -371,149 +365,150 @@ all_stocks["CumYoY"] = all_stocks["CumYoY"].fillna(all_stocks["RevYoY"])
 all_stocks["RevSustained"] = 0.60 * all_stocks["RevYoY"] + 0.40 * all_stocks["CumYoY"]
 all_stocks["TrustValRatio"] = (all_stocks["TrustNet"] * all_stocks["Close"]) / (all_stocks["TradeValue"] + 1.0)
 
+watch_only = (pos_scale == 0.0)
+watch_target_n = TOP_N if watch_only else target_sat_n
+
+if watch_only:
+    print("4/5 大盤主開關為「0% 空手避險」，改以「觀察名單模式」挑選目前最強勢龍頭 Top 4（不計入實際投入金額）...")
+
 sat_picks = pd.DataFrame()
 sat_filter_note = ""
 
-if pos_scale == 0.0:
-    print("4/5 大盤主開關為「0% 空手避險」，略過衛星選股並保留 100% 現金。")
-    sat_filter_note = "0050 主開關已觸發 0% 空手避險，本期不挑選任何衛星個股，嚴守紀律保留 100% 現金。"
-else:
-    # 免費版龍頭池：全市場成交金額前 150 大普通股
-    leaders = all_stocks.sort_values("TradeValue", ascending=False).head(LEADER_POOL_SIZE).copy()
+leaders = all_stocks.sort_values("TradeValue", ascending=False).head(LEADER_POOL_SIZE).copy()
 
-    # 初篩：單日成交額 >= 5000萬、股價 15~2000、0 < PE < 80、持續營收正成長
+pre_filtered = leaders[
+    (leaders["TradeValue"] >= MIN_DAY_VAL_PRE)
+    & (leaders["Close"] >= 15) & (leaders["Close"] <= 2000)
+    & (leaders["PEratio"] > 0) & (leaders["PEratio"] < MAX_PE)
+    & (leaders["RevYoY"] > 0)
+    & (leaders["RevSustained"] > 0)
+].copy()
+
+if len(pre_filtered) < 12:
     pre_filtered = leaders[
         (leaders["TradeValue"] >= MIN_DAY_VAL_PRE)
         & (leaders["Close"] >= 15) & (leaders["Close"] <= 2000)
         & (leaders["PEratio"] > 0) & (leaders["PEratio"] < MAX_PE)
         & (leaders["RevYoY"] > 0)
-        & (leaders["RevSustained"] > 0)
     ].copy()
 
-    # 若嚴格累計成長篩出過少，退一步僅要求最新單月 YoY > 0
-    if len(pre_filtered) < 12:
-        pre_filtered = leaders[
-            (leaders["TradeValue"] >= MIN_DAY_VAL_PRE)
-            & (leaders["Close"] >= 15) & (leaders["Close"] <= 2000)
-            & (leaders["PEratio"] > 0) & (leaders["PEratio"] < MAX_PE)
-            & (leaders["RevYoY"] > 0)
-        ].copy()
+shortlist = pre_filtered.sort_values("TradeValue", ascending=False).head(SHORTLIST_N).copy()
+print(f"4/5 龍頭池前 {LEADER_POOL_SIZE} 大初篩出 {len(shortlist)} 檔，正在透過 yfinance 精算 20日均量與 60/120日動能...")
 
-    shortlist = pre_filtered.sort_values("TradeValue", ascending=False).head(SHORTLIST_N).copy()
-    print(f"4/5 龍頭池前 {LEADER_POOL_SIZE} 大初篩出 {len(shortlist)} 檔，正在透過 yfinance 精算 20日均量與 60/120日動能...")
+records = []
+returns_map = {}
 
-    records = []
-    returns_map = {}
-
-    for _, row in shortlist.iterrows():
-        code = row["Code"]
-        ticker = f"{code}{row['Suffix']}"
-        try:
-            ohlcv = fetch_ohlcv_retry(ticker, period="1y", retries=2)
-            if ohlcv.empty or len(ohlcv) < 125:
-                continue
-
-            c = ohlcv["Close"]
-            v = ohlcv["Volume"]
-            last_c = float(c.iloc[-1])
-            ma20 = float(c.tail(20).mean())
-            ma60 = float(c.tail(60).mean())
-
-            # 驗證近 20 日均成交金額 >= 1 億（若 Yahoo 偶發缺量則以官方當日成交額防呆）
-            vol_med = float(v.tail(20).median())
-            if vol_med > 0:
-                avg_val_20 = float((c * v).tail(20).mean())
-            else:
-                avg_val_20 = float(row["TradeValue"])
-
-            mom60 = last_c / float(c.iloc[-61]) - 1.0
-            mom120 = last_c / float(c.iloc[-120]) - 1.0
-            comp_mom = 0.50 * mom60 + 0.50 * mom120
-            bias60 = last_c / ma60 - 1.0
-            ret60 = c.pct_change().dropna().tail(60)
-
-            returns_map[code] = ret60
-            records.append({
-                "Code": code,
-                "AvgVal20": avg_val_20,
-                "MA20": ma20,
-                "MA60": ma60,
-                "Mom60": mom60,
-                "Mom120": mom120,
-                "CompMom": comp_mom,
-                "Bias60": bias60,
-                "AboveMA20": last_c > ma20,
-                "AboveMA60": last_c > ma60,
-            })
-        except Exception:
+for _, row in shortlist.iterrows():
+    code = row["Code"]
+    ticker = f"{code}{row['Suffix']}"
+    try:
+        ohlcv = fetch_ohlcv_retry(ticker, period="1y", retries=2)
+        if ohlcv.empty or len(ohlcv) < 125:
             continue
-        time.sleep(0.06)
 
-    if records:
-        tech_df = pd.DataFrame(records)
-        merged = shortlist.merge(tech_df, on="Code", how="inner")
+        c = ohlcv["Close"]
+        v = ohlcv["Volume"]
+        last_c = float(c.iloc[-1])
+        ma20 = float(c.tail(20).mean())
+        ma60 = float(c.tail(60).mean())
 
-        # 嚴格寧缺勿濫濾網（對齊 5 年驗證架構 A：20日均額>=1億、站上月季線、60日乖離<=35%）
-        strict_pool = merged[
-            (merged["AvgVal20"] >= MIN_AVG_VAL_20)
-            & (merged["AboveMA60"])
-            & (merged["AboveMA20"])
-            & (merged["Bias60"] <= MAX_BIAS_60)
-        ].copy()
-
-        if strict_pool.empty:
-            sat_filter_note = "本期無任何龍頭股同時通過「20日均量>=1億、站上月季線、60日乖離<=35%」嚴格濾網，依寧缺勿濫原則保留衛星現金。"
+        vol_med = float(v.tail(20).median())
+        if vol_med > 0:
+            avg_val_20 = float((c * v).tail(20).mean())
         else:
-            strict_pool["r_mom"] = strict_pool["CompMom"].rank(pct=True)
-            strict_pool["r_rev"] = strict_pool["RevSustained"].rank(pct=True)
-            strict_pool["r_trust"] = strict_pool["TrustValRatio"].rank(pct=True)
-            strict_pool["FinalScore"] = (
-                WEIGHTS["mom"] * strict_pool["r_mom"]
-                + WEIGHTS["rev"] * strict_pool["r_rev"]
-                + WEIGHTS["trust"] * strict_pool["r_trust"]
+            avg_val_20 = float(row["TradeValue"])
+
+        mom60 = last_c / float(c.iloc[-61]) - 1.0
+        mom120 = last_c / float(c.iloc[-120]) - 1.0
+        comp_mom = 0.50 * mom60 + 0.50 * mom120
+        bias60 = last_c / ma60 - 1.0
+        ret60 = c.pct_change().dropna().tail(60)
+
+        returns_map[code] = ret60
+        records.append({
+            "Code": code,
+            "AvgVal20": avg_val_20,
+            "MA20": ma20,
+            "MA60": ma60,
+            "Mom60": mom60,
+            "Mom120": mom120,
+            "CompMom": comp_mom,
+            "Bias60": bias60,
+            "AboveMA20": last_c > ma20,
+            "AboveMA60": last_c > ma60,
+        })
+    except Exception:
+        continue
+    time.sleep(0.06)
+
+if records:
+    tech_df = pd.DataFrame(records)
+    merged = shortlist.merge(tech_df, on="Code", how="inner")
+
+    strict_pool = merged[
+        (merged["AvgVal20"] >= MIN_AVG_VAL_20)
+        & (merged["AboveMA60"])
+        & (merged["AboveMA20"])
+        & (merged["Bias60"] <= MAX_BIAS_60)
+    ].copy()
+
+    if strict_pool.empty:
+        sat_filter_note = "本期無任何龍頭股同時通過「20日均量>=1億、站上月季線、60日乖離<=35%」嚴格濾網，維持現金觀望。"
+    else:
+        strict_pool["r_mom"] = strict_pool["CompMom"].rank(pct=True)
+        strict_pool["r_rev"] = strict_pool["RevSustained"].rank(pct=True)
+        strict_pool["r_trust"] = strict_pool["TrustValRatio"].rank(pct=True)
+        strict_pool["FinalScore"] = (
+            WEIGHTS["mom"] * strict_pool["r_mom"]
+            + WEIGHTS["rev"] * strict_pool["r_rev"]
+            + WEIGHTS["trust"] * strict_pool["r_trust"]
+        )
+        ranked = strict_pool.sort_values("FinalScore", ascending=False).reset_index(drop=True)
+
+        selected_idx = []
+        skipped_corr = 0
+        for idx, r in ranked.iterrows():
+            if len(selected_idx) >= watch_target_n:
+                break
+            cand_ret = returns_map.get(r["Code"])
+            too_corr = False
+            if cand_ret is not None:
+                for s_i in selected_idx:
+                    sel_ret = returns_map.get(ranked.loc[s_i, "Code"])
+                    if sel_ret is not None:
+                        aligned = pd.concat([cand_ret, sel_ret], axis=1).dropna()
+                        if len(aligned) >= 20:
+                            cv = float(aligned.iloc[:, 0].corr(aligned.iloc[:, 1]))
+                            if not np.isnan(cv) and cv > MAX_PAIR_CORR:
+                                too_corr = True
+                                break
+            if not too_corr:
+                selected_idx.append(idx)
+            else:
+                skipped_corr += 1
+
+        sat_picks = ranked.loc[selected_idx].copy().reset_index(drop=True)
+        if watch_only:
+            sat_filter_note = (
+                f"【空手避險｜僅供觀察追蹤】從 {len(strict_pool)} 檔抗跌多頭龍頭股中，經相關性去重（上限 {MAX_PAIR_CORR:.2f}，跳過 {skipped_corr} 檔）"
+                f"選出目前最強 Top {len(sat_picks)}；紀律上維持 0% 空手留現金，待 0050 站回月線或半年線後再考慮進場。"
             )
-            ranked = strict_pool.sort_values("FinalScore", ascending=False).reset_index(drop=True)
-
-            # 低相關性貪婪選股（相關係數 <= 0.75，絕不硬湊不相關性過高或不合格標的）
-            selected_idx = []
-            skipped_corr = 0
-            for idx, r in ranked.iterrows():
-                if len(selected_idx) >= target_sat_n:
-                    break
-                cand_ret = returns_map.get(r["Code"])
-                too_corr = False
-                if cand_ret is not None:
-                    for s_i in selected_idx:
-                        sel_ret = returns_map.get(ranked.loc[s_i, "Code"])
-                        if sel_ret is not None:
-                            aligned = pd.concat([cand_ret, sel_ret], axis=1).dropna()
-                            if len(aligned) >= 20:
-                                cv = float(aligned.iloc[:, 0].corr(aligned.iloc[:, 1]))
-                                if not np.isnan(cv) and cv > MAX_PAIR_CORR:
-                                    too_corr = True
-                                    break
-                if not too_corr:
-                    selected_idx.append(idx)
-                else:
-                    skipped_corr += 1
-
-            sat_picks = ranked.loc[selected_idx].copy().reset_index(drop=True)
+        else:
             sat_filter_note = (
                 f"嚴格篩出 {len(strict_pool)} 檔多頭龍頭股，經相關性去重（上限 {MAX_PAIR_CORR:.2f}，跳過 {skipped_corr} 檔同質標的）"
                 f"後入選 {len(sat_picks)} / {target_sat_n} 檔（寧缺勿濫，缺額自動轉為現金）。"
             )
-    else:
-        sat_filter_note = "無法取得衛星候選股歷史報價，本期衛星部位暫保留為現金。"
+else:
+    sat_filter_note = "無法取得衛星候選股歷史報價，本期衛星部位暫保留為現金。"
 
 # ==========================================
-# 6. 組裝完整投資組合配置表（核心 0050 + 衛星龍頭 + 現金保留）
+# 6. 組裝完整投資組合配置表（核心 0050 + 衛星/觀察名單 + 現金保留）
 # ==========================================
 core_budget = int(round(TOTAL_BUDGET * CORE_RATIO * pos_scale))
 sat_unit_budget = int(round((TOTAL_BUDGET * SAT_RATIO) / TOP_N))  # 每檔固定 12,500 元
 
 portfolio_rows = []
 
-# 1) 核心部位：0050
 if core_budget > 0:
     core_shares = int(core_budget // p0)
     core_est = int(round(core_shares * p0))
@@ -536,14 +531,22 @@ if core_budget > 0:
         "預估投入(元)": core_est,
     })
 
-# 2) 衛星部位：龍頭動能 Top 4（或半倉 Top 2）
 if not sat_picks.empty:
     for _, r in sat_picks.iterrows():
         px = float(r["Close"])
-        shares = int(sat_unit_budget // px)
-        est = int(round(shares * px))
+        if watch_only:
+            role_label = "觀察名單 (0%)"
+            target_b = 0
+            shares = 0
+            est = 0
+        else:
+            role_label = f"衛星龍頭 ({round(sat_unit_budget / TOTAL_BUDGET * 100, 1)}%)"
+            target_b = sat_unit_budget
+            shares = int(sat_unit_budget // px)
+            est = int(round(shares * px))
+
         portfolio_rows.append({
-            "部位角色": f"衛星龍頭 ({round(sat_unit_budget / TOTAL_BUDGET * 100, 1)}%)",
+            "部位角色": role_label,
             "市場": r["Market"],
             "代號": r["Code"],
             "名稱": r["Name"],
@@ -556,12 +559,11 @@ if not sat_picks.empty:
             "120日漲幅(%)": round(float(r["Mom120"]) * 100, 1),
             "投信買超(張)": int(round(float(r["TrustNet"]) / 1000.0)),
             "綜合評分": round(float(r["FinalScore"]), 3),
-            "目標預算(元)": sat_unit_budget,
+            "目標預算(元)": target_b,
             "建議零股股數": shares,
             "預估投入(元)": est,
         })
 
-# 3) 現金保留列（計算未投入零頭與避險現金）
 total_invested = sum(item["預估投入(元)"] for item in portfolio_rows)
 cash_reserve = max(0, TOTAL_BUDGET - total_invested)
 actual_invest_pct = round(total_invested / TOTAL_BUDGET * 100, 1)
@@ -592,7 +594,6 @@ print(f"主開關狀態：{switch_title}")
 print(f"實際建議投入：{total_invested:,} 元（{actual_invest_pct}%）｜保留現金：{cash_reserve:,} 元")
 print(display_df.to_string(index=False))
 
-# 匯出 CSV（無論滿倉或空手皆保證產生有效檔案）
 display_df.to_csv("tw_all_free_picks.csv", index=False, encoding="utf-8-sig")
 
 # ==========================================
@@ -601,7 +602,6 @@ display_df.to_csv("tw_all_free_picks.csv", index=False, encoding="utf-8-sig")
 now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
 run_date = now_tw.strftime("%Y-%m-%d %H:%M (台北時間)")
 
-# 判斷本週日是否為「每月 14 號後換股週」（14~20 號之間剛好涵蓋每月第一個營收後週日）
 if 14 <= now_tw.day <= 20:
     week_badge_bg = "#fef3c7"
     week_badge_border = "#f59e0b"
@@ -623,6 +623,9 @@ for idx, row in display_df.iterrows():
     if role.startswith("核心"):
         bg_color = "#eff6ff"
         role_bg, role_fg = "#1d4ed8", "#ffffff"
+    elif role.startswith("觀察"):
+        bg_color = "#fffbeb"
+        role_bg, role_fg = "#b45309", "#ffffff"
     elif role.startswith("現金"):
         bg_color = "#f8fafc"
         role_bg, role_fg = "#64748b", "#ffffff"
@@ -640,7 +643,7 @@ for idx, row in display_df.iterrows():
     m120_str = f"半年{row['120日漲幅(%)']:+.1f}%" if isinstance(row["120日漲幅(%)"], (int, float)) else ""
     trust_str = f"{int(row['投信買超(張)']):+,} 張" if isinstance(row["投信買超(張)"], (int, float)) else "—"
     score_str = f"{row['綜合評分']:.3f}" if isinstance(row["綜合評分"], (int, float)) else str(row["綜合評分"])
-    shares_str = f"{int(row['建議零股股數']):,} 股" if row["代號"] != "TWD" else "—"
+    shares_str = f"{int(row['建議零股股數']):,} 股" if (row["代號"] != "TWD" and not role.startswith("觀察")) else ("0 (觀察)" if role.startswith("觀察") else "—")
 
     rows_html += f"""
       <tr style="background-color: {bg_color}; border-bottom: 1px solid #e2e8f0;">
@@ -707,7 +710,7 @@ html_content = f"""
     <!-- 投資組合配置主表格 -->
     <div style="padding: 20px 26px; overflow-x: auto;">
       <div style="font-size: 14px; font-weight: 700; color: #0f172a; margin-bottom: 10px;">
-        📌 本期雙引擎配置與零股試算清單
+        📌 本期雙引擎配置、觀察名單與零股試算清單
       </div>
       <table style="width: 100%; border-collapse: collapse; min-width: 920px; font-size: 13px;">
         <thead>
@@ -776,7 +779,7 @@ html_content = f"""
     <div style="padding: 14px 26px; background-color: #f1f5f9; border-top: 1px solid #e2e8f0; font-size: 12px; color: #475569; line-height: 1.6;">
       <strong>執行紀律備忘：</strong>
       1. 衛星股依 5 年實證取消 12% 緊停損與固定停利上限，避免在主升段遭洗盤；僅以 20% 災難底線防範極端黑天鵝。&nbsp;
-      2. 舊持股於每月 14 號換股週若仍在強勢名單或未跌破季線，可優先續抱省下雙邊稅費。&nbsp;
+      2. 空手避險模式下仍會列出觀察名單（股數與金額鎖為 0），僅供追蹤反彈標的，不計入實際投入。&nbsp;
       3. 上櫃連線狀態：{tpex_status}
     </div>
   </div>
