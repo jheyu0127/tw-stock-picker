@@ -49,13 +49,16 @@ jobs:
           fi
 
       - name: （選用）執行 Antigravity AI 質化分析嵌入週報
-        if: ${{ secrets.GEMINI_API_KEY != 'AQ.Ab8RN6JE5DqkhI7f1BSlkDdTkibAQyRiWnZ13j8QVBjNXQN0WQ' }}
         continue-on-error: true
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          pip install google-antigravity || true
-          python ai_stock_agent.py --mode report --optional
+          if [ -n "$GEMINI_API_KEY" ]; then
+            pip install google-antigravity || true
+            python ai_stock_agent.py --mode report --optional
+          else
+            echo "未設定 GEMINI_API_KEY Secret，略過 AI 質化分析步驟。"
+          fi
 
       - name: 寄送 HTML 雙引擎週報（含 CSV 與對帳圖附件）
         uses: dawidd6/action-send-mail@v3
