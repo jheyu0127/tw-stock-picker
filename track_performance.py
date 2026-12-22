@@ -55,7 +55,7 @@ def plot_equity_curve(curve_points: list[dict], output_path: str = "performance_
     bench = cdf["Bench0050"]
 
     # 繪製策略淨值與 0050 買進持有基準線
-    ax.plot(dates, strat, label="Dual-Engine Strategy (v4.1)", color="#1d4ed8", linewidth=2.4, marker="o", markersize=5)
+    ax.plot(dates, strat, label="Dual-Engine Strategy (v4.3)", color="#1d4ed8", linewidth=2.4, marker="o", markersize=5)
     ax.plot(dates, bench, label="0050 Buy & Hold", color="#64748b", linewidth=2.0, linestyle="--", marker="s", markersize=4)
 
     # 超額報酬區間著色（領先填淺藍、落後填淺紅）

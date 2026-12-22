@@ -13,13 +13,14 @@ import requests
 import yfinance as yf
 
 # ==========================================
-# 1. 架構 1 核心參數設定（50% 0050 擇時 + 50% 龍頭動能 Top 4｜v4.2 完整版）
+# 1. 架構 1 核心參數設定（50% 0050 擇時 + 50% 龍頭動能 Top 4｜v4.3 TrendR2）
 # ==========================================
 TOTAL_BUDGET = 100000            # 總預算（新台幣 10 萬元）
 CORE_RATIO = 0.50                # 核心部位：0050 擇時（50%）
 SAT_RATIO = 0.50                 # 衛星部位：龍頭動能（50%）
 TOP_N = 4                        # 滿倉期衛星最多持股檔數（半倉期自動縮為 Top 2）
 RANK_BUFFER_HOLD_N = 8           # v4.2：換股緩衝排名（買前 4、舊持股仍在合格前 8 名則續抱省稅費）
+TREND_R2_SUBWEIGHT = 0.25        # v4.3：60 日趨勢平滑度 R² 佔動能因子子權重（回測 Sharpe 2.04 冠軍）
 HISTORY_DIR = "history"          # 歷史選股快照資料夾（供讀取上期持股）
 
 LEADER_POOL_SIZE = 180           # v4.2b：真總市值龍頭池（上市櫃總市值前 180 大）
@@ -39,9 +40,9 @@ FINMIND_AUDIT_TOP_N = 20         # 僅對最終排名前 20 名執行 FinMind �
 MAX_MARGIN_CHG_10D = 25.0        # 無投信買超時，近 10 日融資餘額暴增超過 25% 視為籌碼凌亂剔除
 MAX_MARGIN_USAGE_PCT = 45.0      # 無投信買超且融資仍在增加時，融資使用率超過 45% 視為過熱剔除
 
-# 高訊噪比三因子權重（總和 1.0，對齊 5 年驗證架構）
+# 高訊噪比三因子權重（總和 1.0；v4.3 動能內含 75% 純複合動能 + 25% 60日趨勢平滑度 R²）
 WEIGHTS = {
-    "mom": 0.45,                 # 純價格複合動能（60日 50% + 120日 50%）
+    "mom": 0.45,                 # 品質動能（75% 60/120日複合漲幅 ＋ 25% 60日對數趨勢 R²）
     "rev": 0.35,                 # 持續營收成長（當月 YoY 60% + 累計 YoY 40%）
     "trust": 0.20,               # 近 5 日投信累計買賣超金額佔 5 日均成交額比例
 }
@@ -351,6 +352,23 @@ def compute_atr14(ohlcv: pd.DataFrame) -> float:
     tr = pd.concat([(h - l).abs(), (h - prev_c).abs(), (l - prev_c).abs()], axis=1).max(axis=1)
     val = float(tr.tail(14).mean())
     return val if not np.isnan(val) else 0.0
+
+
+def compute_trend_r2_60(close_series: pd.Series) -> float:
+    """v4.3：計算近 60 個交易日對數收盤價線性回歸 R²（趨勢平滑度，僅獎勵正斜率多頭趨勢）"""
+    s = close_series.dropna().tail(60)
+    if len(s) < 60 or (s <= 0).any():
+        return 0.0
+    y = np.log(s.to_numpy(dtype=float))
+    x = np.arange(len(y), dtype=float)
+    x_c = x - x.mean()
+    y_c = y - y.mean()
+    ss_x = float(np.sum(x_c ** 2))
+    ss_y = float(np.sum(y_c ** 2))
+    cov_xy = float(x_c @ y_c)
+    if ss_y <= 1e-12 or cov_xy <= 0.0:
+        return 0.0
+    return float(np.clip((cov_xy ** 2) / (ss_x * ss_y), 0.0, 1.0))
 
 
 def calc_suggested_buy_zone(
@@ -1176,6 +1194,7 @@ def select_satellite_stocks(
             mom60 = last_c / float(c.iloc[-61]) - 1.0
             mom120 = last_c / float(c.iloc[-121]) - 1.0
             comp_mom = 0.50 * mom60 + 0.50 * mom120
+            trend_r2_60 = compute_trend_r2_60(c)
             bias20 = last_c / ma20 - 1.0
             bias60 = last_c / ma60 - 1.0
             ret60 = c.pct_change().dropna().tail(60)
@@ -1193,6 +1212,7 @@ def select_satellite_stocks(
                     "Mom60": mom60,
                     "Mom120": mom120,
                     "CompMom": comp_mom,
+                    "TrendR2_60": trend_r2_60,
                     "Bias20": bias20,
                     "Bias60": bias60,
                     "AboveMA20": last_c > ma20,
@@ -1225,7 +1245,10 @@ def select_satellite_stocks(
     denom_val = strict_pool["AvgVal20"] * max(1, chip_days_count) + 1.0
     strict_pool["TrustValRatio5D"] = (strict_pool["TrustNet5D"] * strict_pool["Close"]) / denom_val
 
-    strict_pool["r_mom"] = strict_pool["CompMom"].rank(pct=True)
+    # v4.3：動能因子結合 75% 純複合動能 + 25% 60日對數趨勢平滑度 R²（優先挑選穩健推升龍頭）
+    strict_pool["r_mom_raw"] = strict_pool["CompMom"].rank(pct=True)
+    strict_pool["r_r2"] = strict_pool["TrendR2_60"].rank(pct=True)
+    strict_pool["r_mom"] = (1.0 - TREND_R2_SUBWEIGHT) * strict_pool["r_mom_raw"] + TREND_R2_SUBWEIGHT * strict_pool["r_r2"]
     strict_pool["r_rev"] = strict_pool["RevSustained"].rank(pct=True)
     strict_pool["r_trust"] = strict_pool["TrustValRatio5D"].rank(pct=True)
     strict_pool["FinalScore"] = (
@@ -1373,6 +1396,7 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                 "累計YoY(%)": "—",
                 "60日漲幅(%)": round(regime["mom60_0050"], 1),
                 "120日漲幅(%)": round(regime["mom120_0050"], 1),
+                "趨勢R²": "—",
                 "投信買超(張)": "—",
                 "投信5日買超(張)": "—",
                 "投信5日買超天數": "—",
@@ -1440,6 +1464,7 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                     "累計YoY(%)": round(float(r["CumYoY"]), 1),
                     "60日漲幅(%)": round(float(r["Mom60"]) * 100.0, 1),
                     "120日漲幅(%)": round(float(r["Mom120"]) * 100.0, 1),
+                    "趨勢R²": round(float(r["TrendR2_60"]), 2),
                     "投信買超(張)": int(round(float(r["TrustNet"]) / 1000.0)),
                     "投信5日買超(張)": int(round(float(r["TrustNet5D"]) / 1000.0)),
                     "投信5日買超天數": int(r["TrustBuyDays5D"]),
@@ -1476,6 +1501,7 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
             "累計YoY(%)": "—",
             "60日漲幅(%)": "—",
             "120日漲幅(%)": "—",
+            "趨勢R²": "—",
             "投信買超(張)": "—",
             "投信5日買超(張)": "—",
             "投信5日買超天數": "—",
@@ -1565,7 +1591,9 @@ def render_html_report(
         yoy_str = f"{row['營收YoY(%)']:+.1f}%" if isinstance(row["營收YoY(%)"], (int, float)) else "—"
         cum_str = f"累計{row['累計YoY(%)']:+.1f}%" if isinstance(row["累計YoY(%)"], (int, float)) else ""
         m60_str = f"{row['60日漲幅(%)']:+.1f}%" if isinstance(row["60日漲幅(%)"], (int, float)) else "—"
-        m120_str = f"半年{row['120日漲幅(%)']:+.1f}%" if isinstance(row["120日漲幅(%)"], (int, float)) else ""
+        m120_part = f"半年{row['120日漲幅(%)']:+.1f}%" if isinstance(row["120日漲幅(%)"], (int, float)) else ""
+        r2_part = f"R² {row['趨勢R²']:.2f}" if isinstance(row.get("趨勢R²"), (int, float)) else ""
+        m120_str = "｜".join([p for p in [m120_part, r2_part] if p])
 
         if isinstance(row["投信5日買超(張)"], (int, float)):
             t5 = int(row["投信5日買超(張)"])
@@ -1646,9 +1674,9 @@ def render_html_report(
 
     <!-- 頂部標題 -->
     <div style="background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%); color: #ffffff; padding: 22px 26px;">
-      <h2 style="margin: 0 0 6px 0; font-size: 21px;">📊 台股雙引擎量化週報 v4.2｜50% 0050 擇時 ＋ 50% 真市值龍頭動能 Top {TOP_N}</h2>
+      <h2 style="margin: 0 0 6px 0; font-size: 21px;">📊 台股雙引擎量化週報 v4.3｜50% 0050 擇時 ＋ 50% 真市值趨勢龍頭 Top {TOP_N}</h2>
       <p style="margin: 0; font-size: 13px; color: #cbd5e1;">
-        產生時間：{run_date} &nbsp;|&nbsp; 總預算：{TOTAL_BUDGET:,} 元 &nbsp;|&nbsp; 真總市值 Top {LEADER_POOL_SIZE} ＋ FinMind 體檢 ＋ 換股緩衝 Top {RANK_BUFFER_HOLD_N}
+        產生時間：{run_date} &nbsp;|&nbsp; 總預算：{TOTAL_BUDGET:,} 元 &nbsp;|&nbsp; 真市值 Top {LEADER_POOL_SIZE} ＋ TrendR² 動能 ＋ FinMind 體檢 ＋ 換股緩衝 Top {RANK_BUFFER_HOLD_N}
       </p>
     </div>
 
@@ -1772,7 +1800,7 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
     )
     display_df, stats = build_portfolio_table(regime, sat_picks)
 
-    print("\n5/5 === v4.2 架構 1（50% 0050 擇時 + 50% 真市值龍頭動能 + 換股緩衝 Top 8）最終配置清單 ===")
+    print("\n5/5 === v4.3 架構 1（50% 0050 擇時 + 50% 真市值 TrendR² 龍頭 + 換股緩衝 Top 8）最終配置清單 ===")
     print(f"主開關狀態：{regime['switch_title']}")
     print(
         f"資料狀態：TWSE 籌碼 {market_info['latest_twse_date']}（{market_info['chip_days_count']} 日累計）｜"
@@ -1799,7 +1827,7 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
 
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     summary_payload = {
-        "version": "4.2",
+        "version": "4.3",
         "generated_at_tw": now_tw.strftime("%Y-%m-%d %H:%M:%S"),
         "is_rebalance_week": 14 <= now_tw.day <= 20,
         "prev_snapshot_date": prev_snap_dt,

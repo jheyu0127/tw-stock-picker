@@ -151,6 +151,7 @@ def collect_stock_research(targets: list[dict]) -> list[dict]:
                 "cum_yoy": item.get("累計YoY(%)"),
                 "mom60": item.get("60日漲幅(%)"),
                 "mom120": item.get("120日漲幅(%)"),
+                "trend_r2_60": item.get("趨勢R²"),
                 "trust_1d_lots": item.get("投信買超(張)"),
                 "trust_5d_lots": item.get("投信5日買超(張)"),
                 "trust_buy_days_5d": item.get("投信5日買超天數"),
@@ -221,7 +222,7 @@ def fetch_stock_news_and_alerts(code: str, name: str) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-SYSTEM_INSTRUCTIONS = """你是「台股雙引擎量化選股系統（v4.1 架構 1）」專屬的 AI 質化研究員與風控助理。
+SYSTEM_INSTRUCTIONS = """你是「台股雙引擎量化選股系統（v4.3 TrendR2 架構 1）」專屬的 AI 質化研究員與風控助理。
 
 請嚴格遵守以下規範：
 1. 【語言規範】一律使用台灣繁體中文與台灣金融／技術慣用語，嚴禁簡體中文或中國大陸用語。
@@ -368,7 +369,7 @@ async def run_report_mode(api_key: str, refresh_picker: bool) -> None:
 
     summary_file = BASE_DIR / "picks_summary.json"
     if refresh_picker or not summary_file.exists():
-        print("1/3 執行 v4.2b 量化選股引擎更新最新數據...")
+        print("1/3 執行 v4.3 量化選股引擎更新最新數據...")
         picks_data = picker.run_picker(output_dir=str(BASE_DIR))
     else:
         picks_data = json.loads(summary_file.read_text(encoding="utf-8"))
@@ -407,7 +408,7 @@ async def run_report_mode(api_key: str, refresh_picker: bool) -> None:
         "## 入選標的質化重點與風險雷達\n"
         "## 本週執行操作檢查清單\n\n"
         "寫作要求：\n"
-        "1. 針對每檔標的明確列出：官方注意／處置狀態與總市值（market_cap_billion）、建議買進價與區間（引用 suggested_buy_price / suggested_buy_zone）、FinMind 財報與融資品質（營益率 op_margin_pct、近4季現金流 cfo_ttm_billion、10日融資變化 margin_chg_10d_pct）、近 14 日新聞核心催化劑、以及投信籌碼與季線乖離風險。\n"
+        "1. 針對每檔標的明確列出：官方注意／處置狀態與總市值（market_cap_billion）、建議買進價與區間（引用 suggested_buy_price / suggested_buy_zone）、趨勢平滑度（trend_r2_60，愈接近 1 代表階梯穩健推升）、FinMind 財報與融資品質（營益率 op_margin_pct、近4季現金流 cfo_ttm_billion、10日融資變化 margin_chg_10d_pct）、近 14 日新聞核心催化劑、以及投信籌碼與季線乖離風險。\n"
         "2. 檢查清單必須明確寫出本週是「換股週」還是「巡檢週」、實際倉位指令（例如空手保留 100,000 元現金）、以及下週關鍵觀察點（例如 0050 距離站回月線的幅度）。"
     )
 
