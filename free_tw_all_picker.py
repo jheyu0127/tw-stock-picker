@@ -1,5 +1,7 @@
 import datetime
 import json
+import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -11,41 +13,68 @@ import requests
 import yfinance as yf
 
 # ==========================================
-# 1. 架構 1 核心參數設定（50% 0050 擇時 + 50% 龍頭動能 Top 4）
+# 1. 架構 1 核心參數設定（50% 0050 擇時 + 50% 龍頭動能 Top 4｜v4.2b）
 # ==========================================
 TOTAL_BUDGET = 100000            # 總預算（新台幣 10 萬元）
 CORE_RATIO = 0.50                # 核心部位：0050 擇時（50%）
 SAT_RATIO = 0.50                 # 衛星部位：龍頭動能（50%）
 TOP_N = 4                        # 滿倉期衛星最多持股檔數（半倉期自動縮為 Top 2）
 
-LEADER_POOL_SIZE = 150           # 免費版龍頭池：全市場當日成交金額前 150 大
-SHORTLIST_N = 90                 # 送入 yfinance 驗證 20 日均量與 60/120 日動能之上限
+LEADER_POOL_SIZE = 180           # v4.2b：真總市值龍頭池（上市櫃總市值前 180 大）
+SHORTLIST_N = 90                 # 送入還原日 K 精算 20 日均量與 60/120 日動能之上限
 MIN_DAY_VAL_PRE = 50_000_000     # 初篩單日最低成交金額：5,000 萬元
 MIN_AVG_VAL_20 = 100_000_000     # 精篩近 20 日平均成交金額：1 億元（剔除一日行情冷門股）
 MAX_PE = 80.0                    # 容許高成長龍頭股之本益比上限
 MAX_BIAS_60 = 0.35               # 避開末升段過熱：60 日乖離率上限 35%
 MAX_PAIR_CORR = 0.75             # 族群分散：60 日日報酬相關係數上限
 DISASTER_SL_PCT = 0.20           # 極端黑天鵝災難底線參考（非盤中緊停損）
-TRUST_LOOKBACK_DAYS = 5          # v4.1：投信籌碼改採近 5 個交易日累計，降低單日雜訊
-YF_MAX_WORKERS = 6               # v4.1：Yahoo 報價併發抓取執行緒數（避開 curl_cffi 逾時）
+TRUST_LOOKBACK_DAYS = 5          # v4.1：投信籌碼採近 5 個交易日累計，降低單日雜訊
+YF_MAX_WORKERS = 6               # Yahoo 報價併發抓取執行緒數
+
+# v4.2b：FinMind 深度品質與融資過熱濾網參數
+FINMIND_API_URL = "https://api.finmindtrade.com/api/v4/data"
+FINMIND_AUDIT_TOP_N = 20         # 僅對最終排名前 20 名執行 FinMind 體檢（<= 60 次請求，遠低於免費上限）
+MAX_MARGIN_CHG_10D = 25.0        # 無投信買超時，近 10 日融資餘額暴增超過 25% 視為籌碼凌亂剔除
+MAX_MARGIN_USAGE_PCT = 45.0      # 無投信買超且融資仍在增加時，融資使用率超過 45% 視為過熱剔除
 
 # 高訊噪比三因子權重（總和 1.0，對齊 5 年驗證架構）
 WEIGHTS = {
     "mom": 0.45,                 # 純價格複合動能（60日 50% + 120日 50%）
     "rev": 0.35,                 # 持續營收成長（當月 YoY 60% + 累計 YoY 40%）
-    "trust": 0.20,               # v4.1：近 5 日投信累計買賣超金額佔 5 日均成交額比例
+    "trust": 0.20,               # 近 5 日投信累計買賣超金額佔 5 日均成交額比例
 }
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 }
 
+BASE_DIR = Path(__file__).resolve().parent
+
 _YF_SESSION = requests.Session()
 _YF_SESSION.headers.update(HEADERS)
 
+_FM_SESSION = requests.Session()
+_FM_SESSION.headers.update(HEADERS)
+
+
+def load_dotenv_file(env_path: Path | None = None) -> None:
+    """輕量載入專案根目錄 .env 檔案（不額外依賴 python-dotenv）"""
+    target = env_path or (BASE_DIR / ".env")
+    if not target.exists():
+        return
+    for raw_line in target.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
 
 # ==========================================
-# 2. 通用工具函式（含連線重試、批次 yfinance 與防呆）
+# 2. 通用工具函式（含連線重試、Yahoo v8、FinMind 與台股檔位計算）
 # ==========================================
 def fetch_json(url: str, retries: int = 3, delay: int = 3):
     """帶自動重試機制的 JSON 抓取工具"""
@@ -61,6 +90,32 @@ def fetch_json(url: str, retries: int = 3, delay: int = 3):
             if attempt < retries:
                 time.sleep(delay)
     raise last_err
+
+
+def fetch_finmind_dataset(dataset: str, data_id: str, start_date: str, retries: int = 2) -> list[dict]:
+    """透過 FinMind v4 REST API 抓取單一標的資料集（自動帶入 FINMIND_TOKEN）"""
+    token = os.environ.get("FINMIND_TOKEN", "").strip()
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    params = {
+        "dataset": dataset,
+        "data_id": str(data_id).strip(),
+        "start_date": start_date,
+    }
+    for attempt in range(retries):
+        try:
+            resp = _FM_SESSION.get(FINMIND_API_URL, headers=headers, params=params, timeout=15)
+            if resp.status_code == 200:
+                payload = resp.json()
+                if payload.get("msg") == "success":
+                    return payload.get("data") or []
+            elif resp.status_code == 402:
+                # 觸及限流時立即停止重試
+                return []
+        except Exception:
+            pass
+        if attempt < retries - 1:
+            time.sleep(0.6)
+    return []
 
 
 def to_num(series: pd.Series) -> pd.Series:
@@ -88,6 +143,18 @@ def find_col_optional(df: pd.DataFrame, candidates: list[str]):
         if c in df.columns:
             return c
     return None
+
+
+def parse_par_value(val) -> float:
+    """解析上市櫃公司每股面額字串（例如「新台幣 10.0000元」），無法辨識時預設 10.0 元"""
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return 10.0
+    m = re.search(r"(\d+(?:\.\d+)?)", str(val).replace(",", ""))
+    if m:
+        parsed = float(m.group(1))
+        if 0.01 <= parsed <= 1000.0:
+            return parsed
+    return 10.0
 
 
 def extract_ohlcv(hist: pd.DataFrame) -> pd.DataFrame:
@@ -166,7 +233,7 @@ def fetch_ohlcv_retry(ticker: str, period: str = "1y", retries: int = 3) -> pd.D
     df = fetch_yahoo_chart_direct(ticker, period=period, retries=retries)
     if not df.empty:
         return df
-    for attempt in range(1, max(2, retries)):
+    for _ in range(1, max(2, retries)):
         try:
             raw = yf.download(ticker, period=period, progress=False, auto_adjust=True, threads=False)
             df = extract_ohlcv(raw)
@@ -202,10 +269,40 @@ def fetch_ohlcv_batch(tickers: list[str], period: str = "1y", max_workers: int =
     return result
 
 
-def get_close_series(ticker: str, period: str = "1y") -> pd.Series:
-    """取得單一標的還原收盤價序列"""
-    df = fetch_ohlcv_retry(ticker, period=period)
-    return df["Close"] if not df.empty else pd.Series(dtype=float)
+def sync_0050_with_finmind(df0050: pd.DataFrame) -> tuple[pd.DataFrame, str]:
+    """v4.2b：使用 FinMind TaiwanStockPrice 補齊 0050.TW 尾端最新交易日，解決 Yahoo 報價延遲"""
+    if df0050 is None or df0050.empty:
+        return df0050, "Yahoo"
+    last_yf_dt = pd.to_datetime(df0050.index.max())
+    start_str = (last_yf_dt - datetime.timedelta(days=5)).strftime("%Y-%m-%d")
+    rows = fetch_finmind_dataset("TaiwanStockPrice", "0050", start_str)
+    if not rows:
+        return df0050, "Yahoo"
+
+    new_rows = []
+    for r in rows:
+        dt = pd.to_datetime(r.get("date"))
+        close_v = pd.to_numeric(r.get("close"), errors="coerce")
+        if dt > last_yf_dt and pd.notna(close_v) and close_v > 0:
+            new_rows.append(
+                {
+                    "Date": dt,
+                    "Open": float(pd.to_numeric(r.get("open"), errors="coerce") or close_v),
+                    "High": float(pd.to_numeric(r.get("max"), errors="coerce") or close_v),
+                    "Low": float(pd.to_numeric(r.get("min"), errors="coerce") or close_v),
+                    "Close": float(close_v),
+                    "Volume": float(pd.to_numeric(r.get("Trading_Volume"), errors="coerce") or 0.0),
+                }
+            )
+    if not new_rows:
+        return df0050, "Yahoo（已同步）"
+
+    add_df = pd.DataFrame(new_rows).set_index("Date")
+    merged = pd.concat([df0050, add_df]).sort_index()
+    merged = merged[~merged.index.duplicated(keep="last")]
+    synced_dt = merged.index.max().strftime("%Y-%m-%d")
+    print(f"  [0050 同步] 已透過 FinMind 補齊 {len(new_rows)} 個最新交易日（最新至 {synced_dt}，收盤 {float(merged['Close'].iloc[-1]):.2f}）")
+    return merged, f"Yahoo＋FinMind補齊至 {synced_dt}"
 
 
 def round_tw_tick(price: float, is_etf: bool = False) -> float:
@@ -263,15 +360,7 @@ def calc_suggested_buy_zone(
     atr14: float,
     is_etf: bool = False,
 ) -> dict:
-    """依月線乖離分級 × 均線支撐 × ATR14 波動校正，計算合理分批買進區間與參考買價。
-
-    設計原則（對齊動能策略，避免過深踏空也避免高乖離追高）：
-    - 核心 ETF（0050）：以現價至回測 0.8 倍 ATR14 作為換股週分批承接帶。
-    - 衛星個股依月線乖離率 Bias20 分三級：
-      1) Bias20 <= 8%（溫和起漲）：貼近月線～5日線，取 [max(MA20, Close-2*ATR), min(Close, max(MA5, Close-0.5*ATR))]
-      2) 8% < Bias20 <= 18%（中度延伸）：等回測 10日線～5日線，取 [max(MA20, min(MA10, Close-1.5*ATR)), min(Close*0.98, max(MA5, Close-1.0*ATR))]
-      3) Bias20 > 18%（高乖離過熱）：嚴禁追高，等回吐 1.2～2.0 倍 ATR 或回測 5日線，取 [max(MA20, min(MA5, Close-2.0*ATR)), min(Close*0.95, max(MA5, Close-1.2*ATR))]
-    """
+    """依月線乖離分級 × 均線支撐 × ATR14 波動校正，計算合理分批買進區間與參考買價"""
     atr = atr14 if atr14 > 0 else close * 0.025
     if is_etf:
         raw_high = close
@@ -294,7 +383,6 @@ def calc_suggested_buy_zone(
             raw_low = max(ma20, min(ma5, close - 2.0 * atr))
             basis = "高乖離拉回｜5日線～2ATR"
 
-        # 保護下界與區間寬度合理性（確保 low < high <= close）
         raw_high = min(raw_high, close)
         if raw_low >= raw_high:
             raw_low = max(ma60, raw_high - atr)
@@ -317,8 +405,79 @@ def calc_suggested_buy_zone(
 
 
 # ==========================================
-# 3. 投信籌碼多日累計抓取（TWSE + TPEx 近 5 日）
+# 3. 免費官方資料：真總市值（股本／面額）、近 5 日投信籌碼、注意／處置股
 # ==========================================
+def fetch_issued_shares_table() -> pd.DataFrame:
+    """從 TWSE/TPEx 官方基本資料取得實收資本額與每股面額，計算全市場總發行股數"""
+    frames = []
+    try:
+        twse_basic = pd.DataFrame(fetch_json("https://openapi.twse.com.tw/v1/opendata/t187ap03_L"))
+        if not twse_basic.empty:
+            c_col = find_col(twse_basic, ["公司代號"])
+            cap_col = find_col(twse_basic, ["實收資本額"])
+            par_col = find_col_optional(twse_basic, ["普通股每股面額"])
+            par_vals = twse_basic[par_col].apply(parse_par_value) if par_col else pd.Series(10.0, index=twse_basic.index)
+            paid_in = to_num(twse_basic[cap_col])
+            frames.append(
+                pd.DataFrame(
+                    {
+                        "Code": twse_basic[c_col].astype(str).str.strip(),
+                        "SharesIssued": paid_in / par_vals,
+                    }
+                ).dropna(subset=["SharesIssued"])
+            )
+    except Exception as e:
+        print(f"警告：上市股本資料取得失敗 -> {e}")
+
+    try:
+        tpex_basic = pd.DataFrame(fetch_json("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"))
+        if not tpex_basic.empty:
+            c_col = find_col(tpex_basic, ["SecuritiesCompanyCode", "公司代號", "Code"])
+            cap_col = find_col(tpex_basic, ["Paidin.Capital.NTDollars", "實收資本額"])
+            par_col = find_col_optional(tpex_basic, ["普通股每股面額", "ParValue"])
+            par_vals = tpex_basic[par_col].apply(parse_par_value) if par_col else pd.Series(10.0, index=tpex_basic.index)
+            paid_in = to_num(tpex_basic[cap_col])
+            frames.append(
+                pd.DataFrame(
+                    {
+                        "Code": tpex_basic[c_col].astype(str).str.strip(),
+                        "SharesIssued": paid_in / par_vals,
+                    }
+                ).dropna(subset=["SharesIssued"])
+            )
+    except Exception as e:
+        print(f"警告：上櫃股本資料取得失敗 -> {e}")
+
+    if not frames:
+        return pd.DataFrame(columns=["Code", "SharesIssued"])
+    out = pd.concat(frames, ignore_index=True).drop_duplicates(subset=["Code"])
+    return out[out["SharesIssued"] > 0]
+
+
+def fetch_exchange_alerts() -> tuple[set[str], set[str]]:
+    """抓取 TWSE 與 TPEx 官方最新「注意股」與「處置股」代號集合"""
+    notice_codes: set[str] = set()
+    punish_codes: set[str] = set()
+    endpoints = [
+        ("https://openapi.twse.com.tw/v1/announcement/notice", ["Code"], notice_codes),
+        ("https://openapi.twse.com.tw/v1/announcement/punish", ["Code"], punish_codes),
+        ("https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_information", ["SecuritiesCompanyCode", "Code"], notice_codes),
+        ("https://www.tpex.org.tw/openapi/v1/tpex_disposal_information", ["SecuritiesCompanyCode", "Code"], punish_codes),
+    ]
+    for url, code_keys, target_set in endpoints:
+        try:
+            rows = fetch_json(url, retries=2, delay=2)
+            if isinstance(rows, list):
+                for item in rows:
+                    for ck in code_keys:
+                        if item.get(ck):
+                            target_set.add(str(item[ck]).strip())
+                            break
+        except Exception:
+            continue
+    return notice_codes, punish_codes
+
+
 def fetch_twse_multiday_chips(lookback_days: int = TRUST_LOOKBACK_DAYS) -> tuple[pd.DataFrame, list[str]]:
     """抓取上市（TWSE T86）近 N 個交易日之累計投信與外資買賣超股數，並回傳有效交易日列表（YYYYMMDD）"""
     empty_df = pd.DataFrame(columns=["Code", "TrustNet", "TrustNet5D", "TrustBuyDays5D", "ForeignNet"])
@@ -351,7 +510,6 @@ def fetch_twse_multiday_chips(lookback_days: int = TRUST_LOOKBACK_DAYS) -> tuple
     daily_frames: list[tuple[str, pd.DataFrame]] = [(latest_date_str, parse_t86(latest_raw))]
     anchor_dt = datetime.datetime.strptime(latest_date_str, "%Y%m%d").date()
 
-    # 往前最多回推 14 個日曆日，湊滿 lookback_days 個有效交易日
     for offset in range(1, 15):
         if len(daily_frames) >= lookback_days:
             break
@@ -399,7 +557,6 @@ def fetch_tpex_multiday_chips(valid_dates_ymd: list[str], tpex_base: str) -> pd.
             tables = raw.get("tables") if isinstance(raw, dict) else None
             if tables and tables[0].get("data"):
                 rows = tables[0]["data"]
-                # TPEx dailyTrade 欄位：索引 0=代號、4=外資(不含外資自營商)買賣超股數、13=投信買賣超股數
                 parsed = [
                     {
                         "Code": str(r[0]).strip(),
@@ -432,7 +589,6 @@ def fetch_tpex_multiday_chips(valid_dates_ymd: list[str], tpex_base: str) -> pd.
         out["TrustBuyDays5D"] = out["TrustBuyDays5D"].fillna(0).astype(int)
         return out
 
-    # 降級容錯：改抓 TPEx OpenAPI 最新單日（修正含連字號與空白之實際欄位名稱）
     try:
         df_tc = pd.DataFrame(fetch_json(f"{tpex_base}/tpex_3insti_daily_trading"))
         if not df_tc.empty:
@@ -473,11 +629,122 @@ def fetch_tpex_multiday_chips(valid_dates_ymd: list[str], tpex_base: str) -> pd.
 
 
 # ==========================================
-# 4. 讀取上市（TWSE）與上櫃（TPEx）全市場資料
+# 4. FinMind 第三階段深度體檢（季報獲利品質、近 4 季現金流、10 日融資變化）
+# ==========================================
+def audit_single_stock_finmind(code: str) -> dict:
+    """透過 FinMind 免費 API 取得單一候選股之最新季報、現金流（TTM）與近 10 日融資變化"""
+    today = datetime.date.today()
+    fin_start = (today - datetime.timedelta(days=560)).strftime("%Y-%m-%d")
+    margin_start = (today - datetime.timedelta(days=35)).strftime("%Y-%m-%d")
+
+    out = {
+        "Code": code,
+        "FinQuarter": None,
+        "EPSLatest": np.nan,
+        "GrossMarginPct": np.nan,
+        "OpMarginPct": np.nan,
+        "CFO_TTM_B": np.nan,
+        "MarginChg10DPct": np.nan,
+        "MarginUsagePct": np.nan,
+        "FinMindOK": False,
+    }
+
+    # 1) 季報損益表：最新一季 EPS、毛利率、營業利益率
+    fin_rows = fetch_finmind_dataset("TaiwanStockFinancialStatements", code, fin_start)
+    if fin_rows:
+        out["FinMindOK"] = True
+        by_date: dict[str, dict[str, float]] = {}
+        for r in fin_rows:
+            d = str(r.get("date", ""))
+            t = str(r.get("type", ""))
+            v = pd.to_numeric(r.get("value"), errors="coerce")
+            if d and t and pd.notna(v):
+                by_date.setdefault(d, {})[t] = float(v)
+        if by_date:
+            latest_q = max(by_date.keys())
+            q_map = by_date[latest_q]
+            out["FinQuarter"] = latest_q
+            if "EPS" in q_map:
+                out["EPSLatest"] = q_map["EPS"]
+            rev = q_map.get("Revenue", 0.0)
+            if rev and rev > 0:
+                if "GrossProfit" in q_map:
+                    out["GrossMarginPct"] = (q_map["GrossProfit"] / rev) * 100.0
+                if "OperatingIncome" in q_map:
+                    out["OpMarginPct"] = (q_map["OperatingIncome"] / rev) * 100.0
+
+    # 2) 現金流量表：計算近 4 季累計營業現金流（處理台股季報累計 YTD 特性）
+    cf_rows = fetch_finmind_dataset("TaiwanStockCashFlowsStatement", code, fin_start)
+    if cf_rows:
+        out["FinMindOK"] = True
+        cfo_by_date: dict[str, float] = {}
+        for r in cf_rows:
+            if r.get("type") == "CashFlowsFromOperatingActivities":
+                d = str(r.get("date", ""))
+                v = pd.to_numeric(r.get("value"), errors="coerce")
+                if d and pd.notna(v):
+                    cfo_by_date[d] = float(v)
+        if cfo_by_date:
+            latest_cf_dt = max(cfo_by_date.keys())
+            latest_val = cfo_by_date[latest_cf_dt]
+            year = int(latest_cf_dt[:4])
+            mmdd = latest_cf_dt[5:]
+            prev_fy = f"{year - 1}-12-31"
+            prev_same = f"{year - 1}-{mmdd}"
+            if mmdd == "12-31":
+                cfo_ttm = latest_val
+            elif prev_fy in cfo_by_date and prev_same in cfo_by_date:
+                cfo_ttm = latest_val + cfo_by_date[prev_fy] - cfo_by_date[prev_same]
+            else:
+                cfo_ttm = latest_val
+            out["CFO_TTM_B"] = cfo_ttm / 1e8
+
+    # 3) 融資融券表：近 10 個交易日融資餘額變化率與融資使用率
+    mg_rows = fetch_finmind_dataset("TaiwanStockMarginPurchaseShortSale", code, margin_start)
+    if mg_rows:
+        out["FinMindOK"] = True
+        mg_df = pd.DataFrame(mg_rows)
+        if not mg_df.empty and "MarginPurchaseTodayBalance" in mg_df.columns:
+            mg_df = mg_df.sort_values("date").reset_index(drop=True)
+            bals = pd.to_numeric(mg_df["MarginPurchaseTodayBalance"], errors="coerce").dropna()
+            lims = pd.to_numeric(mg_df.get("MarginPurchaseLimit"), errors="coerce").dropna()
+            if not bals.empty:
+                curr_bal = float(bals.iloc[-1])
+                if not lims.empty and float(lims.iloc[-1]) > 0:
+                    out["MarginUsagePct"] = (curr_bal / float(lims.iloc[-1])) * 100.0
+                if len(bals) >= 2:
+                    ref_idx = max(0, len(bals) - 11)
+                    prev_bal = float(bals.iloc[ref_idx])
+                    # 僅在融資基期達 100 張以上時計算增幅，避免極低基期（如 2 張變 5 張）誤判
+                    if prev_bal >= 100.0:
+                        out["MarginChg10DPct"] = (curr_bal / prev_bal - 1.0) * 100.0
+                    else:
+                        out["MarginChg10DPct"] = 0.0
+
+    return out
+
+
+def audit_candidates_with_finmind(codes: list[str]) -> pd.DataFrame:
+    """併發對排名前段候選股執行 FinMind 財報、現金流與融資深度體檢"""
+    if not codes:
+        return pd.DataFrame(columns=["Code"])
+    results = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {pool.submit(audit_single_stock_finmind, c): c for c in codes}
+        for fut in as_completed(futs):
+            try:
+                results.append(fut.result())
+            except Exception:
+                continue
+    return pd.DataFrame(results) if results else pd.DataFrame(columns=["Code"])
+
+
+# ==========================================
+# 5. 讀取上市（TWSE）與上櫃（TPEx）全市場資料
 # ==========================================
 def load_market_data() -> dict:
-    """整合上市與上櫃全市場價量、估值、營收與近 5 日投信籌碼"""
-    print("1/5 正在讀取上市（TWSE）全市場股價、估值、營收與近 5 日投信資料...")
+    """整合上市與上櫃全市場價量、真總市值、估值、營收、近 5 日投信籌碼與官方警示"""
+    print("1/5 正在讀取上市（TWSE）全市場股價、真總市值、估值、營收與近 5 日投信資料...")
     twse_base = "https://openapi.twse.com.tw/v1"
 
     df_twse_p = pd.DataFrame(fetch_json(f"{twse_base}/exchangeReport/STOCK_DAY_ALL"))
@@ -522,12 +789,10 @@ def load_market_data() -> dict:
 
     twse_all = twse_p.merge(twse_v, on="Code", how="inner").merge(twse_r, on="Code", how="inner")
 
-    # 上市近 5 日三大法人籌碼
     twse_chip, valid_chip_dates = fetch_twse_multiday_chips(TRUST_LOOKBACK_DAYS)
     twse_all = twse_all.merge(twse_chip, on="Code", how="left")
 
-    # 讀取上櫃（TPEx）資料（含容錯降級）
-    print("2/5 正在讀取上櫃（TPEx）全市場股價、估值、營收與近 5 日投信資料...")
+    print("2/5 正在讀取上櫃（TPEx）全市場股價、估值、營收、近 5 日投信與官方注意／處置公告...")
     tpex_base = "https://www.tpex.org.tw/openapi/v1"
     tpex_all = pd.DataFrame()
     tpex_status = "正常"
@@ -582,13 +847,23 @@ def load_market_data() -> dict:
         print(f"警告：{tpex_status}")
 
     all_stocks = pd.concat([twse_all, tpex_all], ignore_index=True)
+
+    # 併入真總市值（億元）
+    shares_df = fetch_issued_shares_table()
+    all_stocks = all_stocks.merge(shares_df, on="Code", how="left")
+    all_stocks["MarketCapBillion"] = (all_stocks["Close"] * all_stocks["SharesIssued"]) / 1e8
+
+    # 併入官方注意／處置股名單
+    notice_codes, punish_codes = fetch_exchange_alerts()
+    all_stocks["IsNotice"] = all_stocks["Code"].isin(notice_codes)
+    all_stocks["IsPunish"] = all_stocks["Code"].isin(punish_codes)
+
     for col in ["TrustNet", "TrustNet5D", "ForeignNet", "DividendYield"]:
         all_stocks[col] = all_stocks[col].fillna(0.0)
     all_stocks["TrustBuyDays5D"] = all_stocks["TrustBuyDays5D"].fillna(0).astype(int)
     all_stocks["CumYoY"] = all_stocks["CumYoY"].fillna(all_stocks["RevYoY"])
     all_stocks["RevSustained"] = 0.60 * all_stocks["RevYoY"] + 0.40 * all_stocks["CumYoY"]
 
-    # 計算全市場內部寬度（騰落比，供總經儀表板參考）
     valid_chg = all_stocks["Change"].dropna()
     adv_count = int((valid_chg > 0).sum())
     dec_count = int((valid_chg < 0).sum())
@@ -609,16 +884,19 @@ def load_market_data() -> dict:
         "adv_ratio": adv_ratio,
         "latest_twse_date": latest_twse_date,
         "chip_days_count": chip_days_count,
+        "notice_count": len(notice_codes),
+        "punish_count": len(punish_codes),
     }
 
 
 # ==========================================
-# 5. 0050 大盤擇時主開關 ＋ 輔助總經儀表板
+# 6. 0050 大盤擇時主開關 ＋ 輔助總經儀表板
 # ==========================================
 def evaluate_market_regime(market_info: dict) -> dict:
-    """嚴格依 0050.TW 還原價 60MA/120MA/20MA 判定主控倉位，並彙整總經參考卡"""
-    print("3/5 正在計算 0050 季線/半年線/月線主控開關與國際總經參考指標...")
+    """嚴格依 0050.TW 還原價（自動以 FinMind 補齊最新日）判定主控倉位，並彙整總經參考卡"""
+    print("3/5 正在計算 0050 季線/半年線/月線主控開關（含 FinMind 最新日補齊）與國際總經參考指標...")
     df0050 = fetch_ohlcv_retry("0050.TW", period="1y")
+    df0050, source_0050 = sync_0050_with_finmind(df0050)
     c0050 = df0050["Close"] if not df0050.empty else pd.Series(dtype=float)
 
     if len(c0050) < 121:
@@ -666,13 +944,12 @@ def evaluate_market_regime(market_info: dict) -> dict:
 
     ref_notes = []
 
-    # 資料日期同步防呆檢查
     twse_date = market_info.get("latest_twse_date", "未知")
     if twse_date != "未知":
         lag_days = abs((pd.to_datetime(twse_date) - yf_latest_dt).days)
         if lag_days > 2:
             ref_notes.append(
-                f"⚠️ 資料日期提醒：TWSE 籌碼日（{twse_date}）與 Yahoo Finance 最新交易日（{yf_latest_date}）相差 {lag_days} 天，請確認報價是否尚未更新。"
+                f"⚠️ 資料日期提醒：TWSE 籌碼日（{twse_date}）與 0050 報價日（{yf_latest_date}）相差 {lag_days} 天，請確認報價是否尚未更新。"
             )
 
     adv_count = market_info["adv_count"]
@@ -689,7 +966,6 @@ def evaluate_market_regime(market_info: dict) -> dict:
     if p0 >= ma20_0 and adv_ratio < 0.40:
         ref_notes.append("⚠️ 市場寬度提醒：0050 站上月線但全市場逾六成個股收黑，呈現「拉積盤」結構，衛星個股切勿過度追價。")
 
-    # 批次抓取國際總經參考指標（匯率、費半、台積電 ADR、VIX、10Y 美債）
     macro_map = fetch_ohlcv_batch(["TWD=X", "^SOX", "TSM", "^VIX", "^TNX"], period="6mo", max_workers=5)
 
     fx_title, fx_detail, fx_color = "無法取得", "—", "#64748b"
@@ -771,6 +1047,7 @@ def evaluate_market_regime(market_info: dict) -> dict:
         "switch_reason": switch_reason,
         "switch_action": switch_action,
         "yf_latest_date": yf_latest_date,
+        "source_0050": source_0050,
         "ref_notes": ref_notes,
         "macro_cards": {
             "breadth": {"title": br_title, "detail": br_detail, "color": br_color},
@@ -782,19 +1059,26 @@ def evaluate_market_regime(market_info: dict) -> dict:
 
 
 # ==========================================
-# 6. 衛星部位：龍頭動能選股（兩階段漏斗＋三因子評分＋去重）
+# 7. 衛星部位：三階段漏斗（真市值龍頭池 ＋ 技術與處置濾網 ＋ FinMind 財報/融資體檢）
 # ==========================================
 def select_satellite_stocks(all_stocks: pd.DataFrame, regime: dict, chip_days_count: int) -> tuple[pd.DataFrame, str]:
-    """執行兩階段龍頭動能篩選，並於空手模式下自動轉為觀察名單"""
+    """執行三階段龍頭動能篩選，並於空手模式下自動轉為觀察名單"""
     pos_scale = regime["pos_scale"]
     target_sat_n = regime["target_sat_n"]
     watch_only = pos_scale == 0.0
     watch_target_n = TOP_N if watch_only else target_sat_n
 
     if watch_only:
-        print("4/5 大盤主開關為「0% 空手避險」，改以「觀察名單模式」挑選目前最強勢龍頭 Top 4（不計入實際投入金額）...")
+        print("4/5 大盤主開關為「0% 空手避險」，改以「觀察名單模式」挑選目前最強勢真龍頭 Top 4（不計入實際投入金額）...")
 
-    leaders = all_stocks.sort_values("TradeValue", ascending=False).head(LEADER_POOL_SIZE).copy()
+    # 第一階段：優先以「真總市值」取前 180 大；若股本表異常才退回當日成交金額排序
+    has_mcap = all_stocks["MarketCapBillion"].notna().sum() >= LEADER_POOL_SIZE
+    if has_mcap:
+        leaders = all_stocks.sort_values("MarketCapBillion", ascending=False).head(LEADER_POOL_SIZE).copy()
+        pool_label = f"真總市值前 {LEADER_POOL_SIZE} 大"
+    else:
+        leaders = all_stocks.sort_values("TradeValue", ascending=False).head(LEADER_POOL_SIZE).copy()
+        pool_label = f"成交金額前 {LEADER_POOL_SIZE} 大（市值備援）"
 
     pre_filtered = leaders[
         (leaders["TradeValue"] >= MIN_DAY_VAL_PRE)
@@ -813,10 +1097,10 @@ def select_satellite_stocks(all_stocks: pd.DataFrame, regime: dict, chip_days_co
         ].copy()
 
     shortlist = pre_filtered.sort_values("TradeValue", ascending=False).head(SHORTLIST_N).copy()
-    print(f"4/5 龍頭池前 {LEADER_POOL_SIZE} 大初篩出 {len(shortlist)} 檔，正在透過 yfinance 批次精算 20日均量與 60/120日動能...")
+    print(f"4/5 {pool_label}初篩出 {len(shortlist)} 檔，正在精算 20日均量、60/120日動能與處置股過濾...")
 
     if shortlist.empty:
-        return pd.DataFrame(), "第一階段龍頭初篩無符合條件之標的，本期衛星部位維持現金觀望。"
+        return pd.DataFrame(), f"第一階段（{pool_label}）無符合條件之標的，本期衛星部位維持現金觀望。"
 
     ticker_map = {row["Code"]: f"{row['Code']}{row['Suffix']}" for _, row in shortlist.iterrows()}
     ohlcv_map = fetch_ohlcv_batch(list(ticker_map.values()), period="1y", max_workers=YF_MAX_WORKERS)
@@ -882,17 +1166,20 @@ def select_satellite_stocks(all_stocks: pd.DataFrame, regime: dict, chip_days_co
     tech_df = pd.DataFrame(records)
     merged = shortlist.merge(tech_df, on="Code", how="inner")
 
-    strict_pool = merged[
+    # 第二階段濾網：20 日均量 >= 1 億、站上月季線、60 日乖離 <= 35%、剔除官方處置股
+    before_punish = merged[
         (merged["AvgVal20"] >= MIN_AVG_VAL_20)
         & (merged["AboveMA60"])
         & (merged["AboveMA20"])
         & (merged["Bias60"] <= MAX_BIAS_60)
     ].copy()
 
-    if strict_pool.empty:
-        return pd.DataFrame(), "本期無任何龍頭股同時通過「20日均量>=1億、站上月季線、60日乖離<=35%」嚴格濾網，維持現金觀望。"
+    excluded_punish = int(before_punish["IsPunish"].sum())
+    strict_pool = before_punish[~before_punish["IsPunish"]].copy()
 
-    # v4.1：投信籌碼改採近 5 日累計買賣超金額佔 5 日均成交金額比例
+    if strict_pool.empty:
+        return pd.DataFrame(), "本期無任何非處置龍頭股同時通過「20日均量>=1億、站上月季線、60日乖離<=35%」濾網，維持現金觀望。"
+
     denom_val = strict_pool["AvgVal20"] * max(1, chip_days_count) + 1.0
     strict_pool["TrustValRatio5D"] = (strict_pool["TrustNet5D"] * strict_pool["Close"]) / denom_val
 
@@ -906,11 +1193,41 @@ def select_satellite_stocks(all_stocks: pd.DataFrame, regime: dict, chip_days_co
     )
     ranked = strict_pool.sort_values("FinalScore", ascending=False).reset_index(drop=True)
 
+    # 第三階段：對前段高分候選股（最多前 20 名）執行 FinMind 季報品質、現金流與融資過熱體檢
+    audit_codes = ranked["Code"].head(FINMIND_AUDIT_TOP_N).tolist()
+    print(f"4/5 正在透過 FinMind 對前 {len(audit_codes)} 檔高分候選龍頭執行季報獲利、現金流與融資過熱體檢...")
+    fm_df = audit_candidates_with_finmind(audit_codes)
+    ranked = ranked.merge(fm_df, on="Code", how="left")
+
     selected_idx = []
     skipped_corr = 0
+    skipped_quality = 0
+    skipped_margin = 0
+
     for idx, r in ranked.iterrows():
         if len(selected_idx) >= watch_target_n:
             break
+
+        # 獲利品質硬濾網（僅在有取得季報數據時套用）
+        eps_val = r.get("EPSLatest", np.nan)
+        opm_val = r.get("OpMarginPct", np.nan)
+        if (pd.notna(eps_val) and float(eps_val) <= 0.0) or (pd.notna(opm_val) and float(opm_val) <= 0.0):
+            skipped_quality += 1
+            continue
+
+        # 散戶融資過熱濾網（無投信買盤且融資 10 日暴增 > 25%，或融資使用率 > 45% 且續增）
+        trust_5d = float(r.get("TrustNet5D", 0.0))
+        mg_chg = r.get("MarginChg10DPct", np.nan)
+        mg_use = r.get("MarginUsagePct", np.nan)
+        if trust_5d <= 0.0:
+            if pd.notna(mg_chg) and float(mg_chg) > MAX_MARGIN_CHG_10D:
+                skipped_margin += 1
+                continue
+            if pd.notna(mg_use) and pd.notna(mg_chg) and float(mg_use) > MAX_MARGIN_USAGE_PCT and float(mg_chg) > 0.0:
+                skipped_margin += 1
+                continue
+
+        # 族群相關性去重（上限 0.75）
         cand_ret = returns_map.get(r["Code"])
         too_corr = False
         if cand_ret is not None:
@@ -929,33 +1246,33 @@ def select_satellite_stocks(all_stocks: pd.DataFrame, regime: dict, chip_days_co
             skipped_corr += 1
 
     sat_picks = ranked.loc[selected_idx].copy().reset_index(drop=True)
+    filter_stats = (
+        f"自{pool_label}精篩 {len(strict_pool)} 檔（剔除處置股 {excluded_punish} 檔）"
+        f"，再經 FinMind 體檢（淘汰本業獲利不佳 {skipped_quality} 檔、融資過熱 {skipped_margin} 檔）"
+        f"與相關性去重（上限 {MAX_PAIR_CORR:.2f}，跳過 {skipped_corr} 檔）"
+    )
     if watch_only:
         note = (
-            f"【空手避險｜僅供觀察追蹤】從 {len(strict_pool)} 檔抗跌多頭龍頭股中，經近 {chip_days_count} 日投信平滑與相關性去重"
-            f"（上限 {MAX_PAIR_CORR:.2f}，跳過 {skipped_corr} 檔）選出目前最強 Top {len(sat_picks)}；"
+            f"【空手避險｜僅供觀察追蹤】{filter_stats}後選出目前最強真龍頭 Top {len(sat_picks)}；"
             f"紀律上維持 0% 空手留現金，待 0050 站回月線或半年線後再考慮進場。"
         )
     else:
-        note = (
-            f"嚴格篩出 {len(strict_pool)} 檔多頭龍頭股，經近 {chip_days_count} 日投信平滑與相關性去重"
-            f"（上限 {MAX_PAIR_CORR:.2f}，跳過 {skipped_corr} 檔同質標的）"
-            f"後入選 {len(sat_picks)} / {target_sat_n} 檔（寧缺勿濫，缺額自動轉為現金）。"
-        )
+        note = f"{filter_stats}後入選 {len(sat_picks)} / {target_sat_n} 檔（寧缺勿濫，缺額自動轉為現金）。"
     return sat_picks, note
 
 
 # ==========================================
-# 7. 組裝完整投資組合配置表與產生 HTML 週報
+# 8. 組裝完整投資組合配置表與產生 HTML 週報
 # ==========================================
 def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    """組裝完整零股配置清單（相容既有 CSV 欄位結構，並新增 5 日投信累計欄）"""
+    """組裝完整零股配置清單（相容既有 CSV 欄位結構，並新增總市值、財報品質與融資指標）"""
     pos_scale = regime["pos_scale"]
     watch_only = pos_scale == 0.0
     p0 = regime["p0"]
     ma60_0 = regime["ma60_0"]
 
     core_budget = int(round(TOTAL_BUDGET * CORE_RATIO * pos_scale))
-    sat_unit_budget = int(round((TOTAL_BUDGET * SAT_RATIO) / TOP_N))  # 每檔固定 12,500 元
+    sat_unit_budget = int(round((TOTAL_BUDGET * SAT_RATIO) / TOP_N))
 
     portfolio_rows = []
 
@@ -969,6 +1286,7 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                 "市場": "ETF",
                 "代號": "0050",
                 "名稱": "元大台灣50",
+                "總市值(億)": "—",
                 "收盤價": round(p0, 2),
                 "建議買進價": bz0["buy_mid"],
                 "建議買進區間": bz0["zone_str"],
@@ -982,6 +1300,10 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                 "投信買超(張)": "—",
                 "投信5日買超(張)": "—",
                 "投信5日買超天數": "—",
+                "營益率(%)": "—",
+                "近4季現金流(億)": "—",
+                "10日融資(%)": "—",
+                "風險標記": "正常",
                 "綜合評分": "主控核心",
                 "目標預算(元)": core_budget,
                 "建議零股股數": core_shares,
@@ -1012,12 +1334,25 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                 shares = int(sat_unit_budget // px)
                 est = int(round(shares * px))
 
+            mcap = round(float(r["MarketCapBillion"]), 1) if pd.notna(r.get("MarketCapBillion")) else "—"
+            opm = round(float(r["OpMarginPct"]), 1) if pd.notna(r.get("OpMarginPct")) else "—"
+            cfo = round(float(r["CFO_TTM_B"]), 1) if pd.notna(r.get("CFO_TTM_B")) else "—"
+            mg_chg = round(float(r["MarginChg10DPct"]), 1) if pd.notna(r.get("MarginChg10DPct")) else "—"
+
+            flags = []
+            if bool(r.get("IsNotice", False)):
+                flags.append("⚠️注意股")
+            if isinstance(cfo, (int, float)) and cfo < 0:
+                flags.append("⚠️現金流為負")
+            risk_flag = "／".join(flags) if flags else "正常"
+
             portfolio_rows.append(
                 {
                     "部位角色": role_label,
                     "市場": r["Market"],
                     "代號": r["Code"],
                     "名稱": r["Name"],
+                    "總市值(億)": mcap,
                     "收盤價": round(px, 2),
                     "建議買進價": bz["buy_mid"],
                     "建議買進區間": bz["zone_str"],
@@ -1031,6 +1366,10 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                     "投信買超(張)": int(round(float(r["TrustNet"]) / 1000.0)),
                     "投信5日買超(張)": int(round(float(r["TrustNet5D"]) / 1000.0)),
                     "投信5日買超天數": int(r["TrustBuyDays5D"]),
+                    "營益率(%)": opm,
+                    "近4季現金流(億)": cfo,
+                    "10日融資(%)": mg_chg,
+                    "風險標記": risk_flag,
                     "綜合評分": round(float(r["FinalScore"]), 3),
                     "目標預算(元)": target_b,
                     "建議零股股數": shares,
@@ -1048,6 +1387,7 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
             "市場": "CASH",
             "代號": "TWD",
             "名稱": "避險現金 / 零股餘額",
+            "總市值(億)": "—",
             "收盤價": 1.00,
             "建議買進價": "—",
             "建議買進區間": "—",
@@ -1061,6 +1401,10 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
             "投信買超(張)": "—",
             "投信5日買超(張)": "—",
             "投信5日買超天數": "—",
+            "營益率(%)": "—",
+            "近4季現金流(億)": "—",
+            "10日融資(%)": "—",
+            "風險標記": "—",
             "綜合評分": "—",
             "目標預算(元)": cash_reserve,
             "建議零股股數": 0,
@@ -1084,7 +1428,7 @@ def render_html_report(
     stats: dict,
     ai_brief_html: str | None = None,
 ) -> str:
-    """產生 HTML 雙引擎專業週報（支援自動嵌入 AI 質化分析區塊）"""
+    """產生 HTML 雙引擎專業週報 v4.2b（含真市值、建議買價、財報/融資品質與 AI 質化區塊）"""
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     run_date = now_tw.strftime("%Y-%m-%d %H:%M (台北時間)")
 
@@ -1119,6 +1463,14 @@ def render_html_report(
             bg_color = "#ffffff" if idx % 2 == 0 else "#fcfcfd"
             role_bg, role_fg = "#0f766e", "#ffffff"
 
+        mcap_sub = f"市值{row['總市值(億)']:,.0f}億" if isinstance(row["總市值(億)"], (int, float)) else str(row["市場"])
+        flag_str = str(row.get("風險標記", "正常"))
+        flag_badge = (
+            f'<br><span style="font-size: 10px; color: #b91c1c; font-weight: 700;">{flag_str}</span>'
+            if flag_str not in ("正常", "—", "")
+            else ""
+        )
+
         px_str = f"{row['收盤價']:.2f}" if row["代號"] != "TWD" else "—"
         if isinstance(row["建議買進價"], (int, float)):
             is_etf_row = row["市場"] == "ETF"
@@ -1127,6 +1479,7 @@ def render_html_report(
             buy_cell_html = f"{bp_str}<br><span style=\"font-size: 10px; color: #64748b; font-weight: 400;\">{bz_str}</span>"
         else:
             buy_cell_html = "—"
+
         ma60_str = f"{row['季線(60MA)']:.2f}" if isinstance(row["季線(60MA)"], (int, float)) else str(row["季線(60MA)"])
         sl_str = f"{row['20%災難底線']:.2f}" if isinstance(row["20%災難底線"], (int, float)) else str(row["20%災難底線"])
 
@@ -1139,9 +1492,18 @@ def render_html_report(
             t5 = int(row["投信5日買超(張)"])
             t1 = int(row["投信買超(張)"]) if isinstance(row["投信買超(張)"], (int, float)) else 0
             tdays = int(row["投信5日買超天數"]) if isinstance(row["投信5日買超天數"], (int, float)) else 0
-            trust_str = f"{t5:+,} 張<br><span style=\"font-size: 11px; color: #64748b; font-weight: 400;\">單日{t1:+,}｜買{tdays}天</span>"
+            trust_str = f"{t5:+,} 張<br><span style=\"font-size: 10px; color: #64748b; font-weight: 400;\">單日{t1:+,}｜買{tdays}天</span>"
         else:
             trust_str = "—"
+
+        if isinstance(row["營益率(%)"], (int, float)):
+            opm_str = f"營益{row['營益率(%)']:.1f}%"
+            cfo_part = f"CFO{row['近4季現金流(億)']:+.1f}億" if isinstance(row["近4季現金流(億)"], (int, float)) else ""
+            mg_part = f"融資{row['10日融資(%)']:+.1f}%" if isinstance(row["10日融資(%)"], (int, float)) else ""
+            sub_q = "｜".join([p for p in [cfo_part, mg_part] if p])
+            quality_html = f"{opm_str}<br><span style=\"font-size: 10px; color: #64748b; font-weight: 400;\">{sub_q}</span>"
+        else:
+            quality_html = "—"
 
         score_str = f"{row['綜合評分']:.3f}" if isinstance(row["綜合評分"], (int, float)) else str(row["綜合評分"])
         shares_str = (
@@ -1152,27 +1514,30 @@ def render_html_report(
 
         rows_html += f"""
       <tr style="background-color: {bg_color}; border-bottom: 1px solid #e2e8f0;">
-        <td style="padding: 11px 8px; text-align: center;">
-          <span style="display: inline-block; padding: 3px 7px; border-radius: 4px; background-color: {role_bg}; color: {role_fg}; font-size: 11px; font-weight: 700;">{role}</span>
+        <td style="padding: 10px 6px; text-align: center;">
+          <span style="display: inline-block; padding: 3px 6px; border-radius: 4px; background-color: {role_bg}; color: {role_fg}; font-size: 11px; font-weight: 700;">{role}</span>
         </td>
-        <td style="padding: 11px 6px; text-align: center; font-weight: 700; color: #0f172a;">
+        <td style="padding: 10px 6px; text-align: center; font-weight: 700; color: #0f172a;">
           {row['代號']}<br><span style="font-size: 10px; color: #64748b; font-weight: 400;">{row['市場']}</span>
         </td>
-        <td style="padding: 11px 6px; text-align: left; font-weight: 700; color: #0f172a;">{row['名稱']}</td>
-        <td style="padding: 11px 6px; text-align: right; font-weight: 600; color: #0f172a;">{px_str}</td>
-        <td style="padding: 11px 6px; text-align: right; font-weight: 700; color: #b45309;">{buy_cell_html}</td>
-        <td style="padding: 11px 6px; text-align: right; color: #475569;">{ma60_str}</td>
-        <td style="padding: 11px 6px; text-align: right; color: #16a34a; font-weight: 600;">{sl_str}</td>
-        <td style="padding: 11px 6px; text-align: right; color: #dc2626; font-weight: 600;">
-          {yoy_str}<br><span style="font-size: 11px; color: #64748b; font-weight: 400;">{cum_str}</span>
+        <td style="padding: 10px 6px; text-align: left; font-weight: 700; color: #0f172a;">
+          {row['名稱']}<br><span style="font-size: 10px; color: #64748b; font-weight: 400;">{mcap_sub}</span>{flag_badge}
         </td>
-        <td style="padding: 11px 6px; text-align: right; color: #0369a1; font-weight: 600;">
-          {m60_str}<br><span style="font-size: 11px; color: #64748b; font-weight: 400;">{m120_str}</span>
+        <td style="padding: 10px 6px; text-align: right; font-weight: 600; color: #0f172a;">{px_str}</td>
+        <td style="padding: 10px 6px; text-align: right; font-weight: 700; color: #b45309;">{buy_cell_html}</td>
+        <td style="padding: 10px 6px; text-align: right; color: #475569;">{ma60_str}</td>
+        <td style="padding: 10px 6px; text-align: right; color: #16a34a; font-weight: 600;">{sl_str}</td>
+        <td style="padding: 10px 6px; text-align: right; color: #dc2626; font-weight: 600;">
+          {yoy_str}<br><span style="font-size: 10px; color: #64748b; font-weight: 400;">{cum_str}</span>
         </td>
-        <td style="padding: 11px 6px; text-align: right; color: #334155;">{trust_str}</td>
-        <td style="padding: 11px 6px; text-align: right; color: #2563eb; font-weight: 700;">{score_str}</td>
-        <td style="padding: 11px 6px; text-align: right; font-weight: 700; color: #0f172a;">{shares_str}</td>
-        <td style="padding: 11px 8px; text-align: right; font-weight: 700; color: #0f172a;">{int(row['預估投入(元)']):,} 元</td>
+        <td style="padding: 10px 6px; text-align: right; color: #0369a1; font-weight: 600;">
+          {m60_str}<br><span style="font-size: 10px; color: #64748b; font-weight: 400;">{m120_str}</span>
+        </td>
+        <td style="padding: 10px 6px; text-align: right; color: #334155;">{trust_str}</td>
+        <td style="padding: 10px 6px; text-align: right; color: #334155;">{quality_html}</td>
+        <td style="padding: 10px 6px; text-align: right; color: #2563eb; font-weight: 700;">{score_str}</td>
+        <td style="padding: 10px 6px; text-align: right; font-weight: 700; color: #0f172a;">{shares_str}</td>
+        <td style="padding: 10px 8px; text-align: right; font-weight: 700; color: #0f172a;">{int(row['預估投入(元)']):,} 元</td>
       </tr>
     """
 
@@ -1180,7 +1545,7 @@ def render_html_report(
     ai_section = ""
     if ai_brief_html:
         ai_section = f"""
-    <!-- AI 研究員質化補強區塊（僅供輔助判讀，不推翻量化開關與排名） -->
+    <!-- AI_BRIEF_START -->
     <div style="padding: 18px 26px; background-color: #fefce8; border-top: 1px solid #fde68a;">
       <div style="font-size: 14px; font-weight: 700; color: #854d0e; margin-bottom: 8px;">
         🤖 Antigravity AI 質化研究與風險雷達（輔助參考，嚴守上方量化紀律）
@@ -1189,6 +1554,7 @@ def render_html_report(
         {ai_brief_html}
       </div>
     </div>
+    <!-- AI_BRIEF_END -->
 """
 
     return f"""<!DOCTYPE html>
@@ -1197,13 +1563,13 @@ def render_html_report(
   <meta charset="UTF-8">
 </head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans TC', sans-serif; background-color: #f1f5f9; padding: 20px; margin: 0;">
-  <div style="max-width: 1120px; margin: 0 auto; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);">
+  <div style="max-width: 1220px; margin: 0 auto; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);">
 
     <!-- 頂部標題 -->
     <div style="background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%); color: #ffffff; padding: 22px 26px;">
-      <h2 style="margin: 0 0 6px 0; font-size: 21px;">📊 台股雙引擎量化週報 v4.1｜50% 0050 擇時 ＋ 50% 龍頭動能 Top {TOP_N}</h2>
+      <h2 style="margin: 0 0 6px 0; font-size: 21px;">📊 台股雙引擎量化週報 v4.2b｜50% 0050 擇時 ＋ 50% 真市值龍頭動能 Top {TOP_N}</h2>
       <p style="margin: 0; font-size: 13px; color: #cbd5e1;">
-        產生時間：{run_date} &nbsp;|&nbsp; 總預算：{TOTAL_BUDGET:,} 元 &nbsp;|&nbsp; 三因子：純複合動能 45% ／ 持續營收 35% ／ 投信{market_info['chip_days_count']}日籌碼 20%
+        產生時間：{run_date} &nbsp;|&nbsp; 總預算：{TOTAL_BUDGET:,} 元 &nbsp;|&nbsp; 真總市值 Top {LEADER_POOL_SIZE} ＋ FinMind 財報／融資體檢 ＋ 三因子評分
       </p>
     </div>
 
@@ -1230,14 +1596,14 @@ def render_html_report(
     <!-- 投資組合配置主表格 -->
     <div style="padding: 20px 26px; overflow-x: auto;">
       <div style="font-size: 14px; font-weight: 700; color: #0f172a; margin-bottom: 10px;">
-        📌 本期雙引擎配置、觀察名單與零股試算清單
+        📌 本期雙引擎配置、觀察名單、建議買進價與 FinMind 體檢清單
       </div>
-      <table style="width: 100%; border-collapse: collapse; min-width: 940px; font-size: 13px;">
+      <table style="width: 100%; border-collapse: collapse; min-width: 1080px; font-size: 12px;">
         <thead>
           <tr style="background-color: #e2e8f0; color: #1e293b;">
-            <th style="padding: 10px 8px; text-align: center;">部位角色</th>
+            <th style="padding: 10px 6px; text-align: center;">部位角色</th>
             <th style="padding: 10px 6px; text-align: center;">代號</th>
-            <th style="padding: 10px 6px; text-align: left;">名稱</th>
+            <th style="padding: 10px 6px; text-align: left;">名稱／市值</th>
             <th style="padding: 10px 6px; text-align: right;">收盤價</th>
             <th style="padding: 10px 6px; text-align: right;">建議買進價</th>
             <th style="padding: 10px 6px; text-align: right;">季線(60MA)</th>
@@ -1245,6 +1611,7 @@ def render_html_report(
             <th style="padding: 10px 6px; text-align: right;">營收成長</th>
             <th style="padding: 10px 6px; text-align: right;">60/120日動能</th>
             <th style="padding: 10px 6px; text-align: right;">投信{market_info['chip_days_count']}日累計</th>
+            <th style="padding: 10px 6px; text-align: right;">品質／融資</th>
             <th style="padding: 10px 6px; text-align: right;">評分</th>
             <th style="padding: 10px 6px; text-align: right;">建議股數</th>
             <th style="padding: 10px 8px; text-align: right;">預估金額</th>
@@ -1299,9 +1666,9 @@ def render_html_report(
     <!-- 實戰操作鐵律與資料同步狀態頁尾 -->
     <div style="padding: 14px 26px; background-color: #f1f5f9; border-top: 1px solid #e2e8f0; font-size: 12px; color: #475569; line-height: 1.6;">
       <strong>執行紀律備忘：</strong>
-      1. 衛星股依 5 年實證取消 12% 緊停損與固定停利上限，避免在主升段遭洗盤；僅以 20% 災難底線防範極端黑天鵝。&nbsp;
-      2. 「建議買進價（區間）」係依月線乖離分級、5/10/20 日均線支撐與 14 日 ATR 波動自動換算並對齊台股合法檔位；空手避險模式下僅供後續大盤站回月線／半年線後承接參考，當期仍維持 0% 留現金。&nbsp;
-      3. 資料日期：TWSE 籌碼 {market_info['latest_twse_date']}（累計 {market_info['chip_days_count']} 交易日）｜Yahoo 報價 {regime['yf_latest_date']}｜上櫃連線：{market_info['tpex_status']}
+      1. 衛星股已自動剔除處置股、本業虧損（EPS/營益率 ≤ 0）與無投信之融資暴衝股；僅保留 20% 極端災難底線，不設 12% 緊停損或固定停利。&nbsp;
+      2. 「建議買進價（區間）」依月線乖離分級、5/10/20 日均線支撐與 14 日 ATR 波動自動換算並對齊台股合法檔位；空手期僅作後續承接參考。&nbsp;
+      3. 資料狀態：TWSE 籌碼 {market_info['latest_twse_date']}（{market_info['chip_days_count']}日累計）｜0050 報價 {regime['yf_latest_date']}（{regime['source_0050']}）｜上櫃連線：{market_info['tpex_status']}
     </div>
   </div>
 </body>
@@ -1310,7 +1677,8 @@ def render_html_report(
 
 
 def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
-    """執行完整 v4.1 雙引擎選股流程，匯出 CSV、HTML 週報與結構化 JSON 摘要"""
+    """執行完整 v4.2b 雙引擎選股流程，匯出 CSV、HTML 週報與結構化 JSON 摘要"""
+    load_dotenv_file()
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
@@ -1323,9 +1691,12 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
     )
     display_df, stats = build_portfolio_table(regime, sat_picks)
 
-    print("\n5/5 === v4.1 架構 1（50% 0050 擇時 + 50% 龍頭動能）最終配置清單 ===")
+    print("\n5/5 === v4.2b 架構 1（50% 0050 擇時 + 50% 真市值龍頭動能）最終配置清單 ===")
     print(f"主開關狀態：{regime['switch_title']}")
-    print(f"資料日期：TWSE 籌碼 {market_info['latest_twse_date']}（{market_info['chip_days_count']} 日累計）｜Yahoo {regime['yf_latest_date']}")
+    print(
+        f"資料狀態：TWSE 籌碼 {market_info['latest_twse_date']}（{market_info['chip_days_count']} 日累計）｜"
+        f"0050 報價 {regime['yf_latest_date']}（{regime['source_0050']}）"
+    )
     print(f"實際建議投入：{stats['total_invested']:,} 元（{stats['actual_invest_pct']}%）｜保留現金：{stats['cash_reserve']:,} 元")
     print(display_df.to_string(index=False))
 
@@ -1347,13 +1718,14 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
 
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     summary_payload = {
-        "version": "4.1",
+        "version": "4.2b",
         "generated_at_tw": now_tw.strftime("%Y-%m-%d %H:%M:%S"),
         "is_rebalance_week": 14 <= now_tw.day <= 20,
         "data_dates": {
             "twse_chips": market_info["latest_twse_date"],
             "chip_lookback_days": market_info["chip_days_count"],
             "yfinance_0050": regime["yf_latest_date"],
+            "source_0050": regime["source_0050"],
             "tpex_status": market_info["tpex_status"],
         },
         "regime": {

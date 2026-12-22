@@ -140,6 +140,7 @@ def collect_stock_research(targets: list[dict]) -> list[dict]:
                 "name": name,
                 "market": item.get("市場", ""),
                 "role": item.get("部位角色", ""),
+                "market_cap_billion": item.get("總市值(億)"),
                 "close": item.get("收盤價"),
                 "suggested_buy_price": item.get("建議買進價"),
                 "suggested_buy_zone": item.get("建議買進區間"),
@@ -153,6 +154,10 @@ def collect_stock_research(targets: list[dict]) -> list[dict]:
                 "trust_1d_lots": item.get("投信買超(張)"),
                 "trust_5d_lots": item.get("投信5日買超(張)"),
                 "trust_buy_days_5d": item.get("投信5日買超天數"),
+                "op_margin_pct": item.get("營益率(%)"),
+                "cfo_ttm_billion": item.get("近4季現金流(億)"),
+                "margin_chg_10d_pct": item.get("10日融資(%)"),
+                "risk_flag": item.get("風險標記"),
                 "score": item.get("綜合評分"),
                 "exchange_alert": alert_info if alert_info else {"tags": ["正常（無注意／處置公告）"], "details": []},
                 "recent_news_14d": news_list,
@@ -362,7 +367,7 @@ async def run_report_mode(api_key: str, refresh_picker: bool) -> None:
 
     summary_file = BASE_DIR / "picks_summary.json"
     if refresh_picker or not summary_file.exists():
-        print("1/3 執行 v4.1 量化選股引擎更新最新數據...")
+        print("1/3 執行 v4.2b 量化選股引擎更新最新數據...")
         picks_data = picker.run_picker(output_dir=str(BASE_DIR))
     else:
         picks_data = json.loads(summary_file.read_text(encoding="utf-8"))
@@ -401,7 +406,7 @@ async def run_report_mode(api_key: str, refresh_picker: bool) -> None:
         "## 入選標的質化重點與風險雷達\n"
         "## 本週執行操作檢查清單\n\n"
         "寫作要求：\n"
-        "1. 針對每檔標的明確列出：官方注意／處置狀態、建議買進價與區間（引用 suggested_buy_price / suggested_buy_zone 並簡述依據）、近 14 日新聞反映的核心題材／催化劑、近 5 日投信籌碼強弱與季線乖離風險。\n"
+        "1. 針對每檔標的明確列出：官方注意／處置狀態與總市值（market_cap_billion）、建議買進價與區間（引用 suggested_buy_price / suggested_buy_zone）、FinMind 財報與融資品質（營益率 op_margin_pct、近4季現金流 cfo_ttm_billion、10日融資變化 margin_chg_10d_pct）、近 14 日新聞核心催化劑、以及投信籌碼與季線乖離風險。\n"
         "2. 檢查清單必須明確寫出本週是「換股週」還是「巡檢週」、實際倉位指令（例如空手保留 100,000 元現金）、以及下週關鍵觀察點（例如 0050 距離站回月線的幅度）。"
     )
 
