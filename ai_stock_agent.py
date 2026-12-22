@@ -145,13 +145,15 @@ def collect_stock_research(targets: list[dict]) -> list[dict]:
                 "suggested_buy_price": item.get("建議買進價"),
                 "suggested_buy_zone": item.get("建議買進區間"),
                 "buy_price_basis": item.get("買價依據"),
+                "suggested_sell_price": item.get("建議賣出價"),
+                "suggested_sell_zone": item.get("建議賣出區間"),
+                "sell_price_basis": item.get("賣價依據"),
                 "ma60": item.get("季線(60MA)"),
                 "disaster_sl": item.get("20%災難底線"),
                 "rev_yoy": item.get("營收YoY(%)"),
                 "cum_yoy": item.get("累計YoY(%)"),
                 "mom60": item.get("60日漲幅(%)"),
                 "mom120": item.get("120日漲幅(%)"),
-                "trend_r2_60": item.get("趨勢R²"),
                 "trust_1d_lots": item.get("投信買超(張)"),
                 "trust_5d_lots": item.get("投信5日買超(張)"),
                 "trust_buy_days_5d": item.get("投信5日買超天數"),
@@ -363,6 +365,51 @@ def build_agent_config(api_key: str, enable_tools: bool = True):
     return LocalAgentConfig(**kwargs)
 
 
+def build_fallback_brief_md(picks_data: dict, perf_data: dict, stock_research: list[dict], err_msg: str) -> str:
+    """當 Gemini API 觸及免費配額上限或暫時忙碌時，自動以已蒐集的官方警示、FinMind 數據與 RSS 新聞產出備援摘要"""
+    reg = picks_data.get("regime", {})
+    is_rebal = picks_data.get("is_rebalance_week", False)
+    week_str = "換股週（每月 14～20 號）" if is_rebal else "巡檢週（原則續抱或依開關避險）"
+
+    lines = [
+        "## 本週總體盤勢與對帳解讀",
+        f"- **大盤主控開關**：{reg.get('switch_title', '')}（0050 現價 `{reg.get('p0')}`｜月線 `{reg.get('ma20_0')}`｜季線 `{reg.get('ma60_0')}`｜半年線 `{reg.get('ma120_0')}`）。",
+        f"- **操作指令**：{reg.get('switch_action', '')}",
+        f"- **歷史對帳摘要**：累計 `{perf_data.get('periods', 0)}` 期，策略淨報酬 `{perf_data.get('strategy_return_pct', 0):+.2f}%`（MDD `{perf_data.get('strategy_mdd_pct', 0):.2f}%`）。",
+        f"- *(註：本次因 Gemini API 暫時觸及配額／高負載，已自動切換為內建免費即時摘要備援：`{err_msg[:90]}`)*",
+        "",
+        "## 入選標的質化重點與買賣區間雷達",
+    ]
+
+    for s in stock_research:
+        alert_tags = "、".join(s.get("exchange_alert", {}).get("tags", ["正常"]))
+        news_titles = [f"({n['date']}) {n['title']}" for n in s.get("recent_news_14d", [])[:3]]
+        news_str = "；".join(news_titles) if news_titles else "近 14 日無顯著焦點新聞"
+        lines.extend(
+            [
+                f"### {s['code']} {s['name']}（{s['market']}｜市值 {s.get('market_cap_billion')} 億｜評分 {s.get('score')}）",
+                f"- **官方警示與風險**：{alert_tags}（系統標記：{s.get('risk_flag', '正常')}）",
+                f"- **買賣參考區間**：現價 `{s.get('close')}`｜建議買進 **`{s.get('suggested_buy_price')}`**（`{s.get('suggested_buy_zone')}`）｜上檔過熱賣出 **`{s.get('suggested_sell_price')}`**（`{s.get('suggested_sell_zone')}`）｜20% 災難底線 `{s.get('disaster_sl')}`",
+                f"- **籌碼與財報品質**：投信 5 日 `{s.get('trust_5d_lots'):+,}` 張（買 `{s.get('trust_buy_days_5d')}` 天）｜營益率 `{s.get('op_margin_pct')}%`｜近 4 季現金流 `{s.get('cfo_ttm_billion')}` 億｜10 日融資 `{s.get('margin_chg_10d_pct')}%`",
+                f"- **近 14 日新聞焦點**：{news_str}",
+            ]
+        )
+
+    p0 = float(reg.get("p0") or 0)
+    ma20 = float(reg.get("ma20_0") or 0)
+    dist_ma20 = f"{(ma20 / p0 - 1) * 100:+.2f}%" if p0 > 0 and ma20 > 0 else "—"
+    lines.extend(
+        [
+            "",
+            "## 本週執行操作檢查清單",
+            f"- **週期判定**：本週為 **{week_str}**。",
+            f"- **倉位紀律**：{reg.get('switch_action', '')}",
+            f"- **下週觀察重點**：追蹤 `0050.TW` 能否站回月線 `{ma20:.2f}`（距離約 `{dist_ma20}`）；若後續有進場持倉，下檔嚴守 20% 災難底線，上檔達建議賣出區間時分批獲利減碼。",
+        ]
+    )
+    return "\n".join(lines)
+
+
 async def run_report_mode(api_key: str, refresh_picker: bool) -> None:
     """自動模式：一次打包量化結果、歷史對帳、官方警示與免費 RSS 新聞，單次呼叫 Agent 產出週報"""
     from google.antigravity import Agent
@@ -408,15 +455,19 @@ async def run_report_mode(api_key: str, refresh_picker: bool) -> None:
         "## 入選標的質化重點與風險雷達\n"
         "## 本週執行操作檢查清單\n\n"
         "寫作要求：\n"
-        "1. 針對每檔標的明確列出：官方注意／處置狀態與總市值（market_cap_billion）、建議買進價與區間（引用 suggested_buy_price / suggested_buy_zone）、趨勢平滑度（trend_r2_60，愈接近 1 代表階梯穩健推升）、FinMind 財報與融資品質（營益率 op_margin_pct、近4季現金流 cfo_ttm_billion、10日融資變化 margin_chg_10d_pct）、近 14 日新聞核心催化劑、以及投信籌碼與季線乖離風險。\n"
+        "1. 針對每檔標的明確列出：官方注意／處置狀態與總市值（market_cap_billion）、建議買進價與區間（suggested_buy_price / suggested_buy_zone）、上檔過熱分批賣出區間（suggested_sell_price / suggested_sell_zone，並註明下檔仍守 20% 災難底線）、FinMind 財報與融資品質（營益率 op_margin_pct、近4季現金流 cfo_ttm_billion、10日融資變化 margin_chg_10d_pct）、近 14 日新聞核心催化劑、以及投信籌碼與季線乖離風險。\n"
         "2. 檢查清單必須明確寫出本週是「換股週」還是「巡檢週」、實際倉位指令（例如空手保留 100,000 元現金）、以及下週關鍵觀察點（例如 0050 距離站回月線的幅度）。"
     )
 
     config = build_agent_config(api_key, enable_tools=False)
-    async with Agent(config) as stock_agent:
-        print("3/3 正在透過 Google Antigravity SDK 進行單回合 AI 質化分析...")
-        response = await stock_agent.chat(prompt)
-        brief_md = (await response.text()).strip()
+    try:
+        async with Agent(config) as stock_agent:
+            print("3/3 正在透過 Google Antigravity SDK 進行單回合 AI 質化分析...")
+            response = await stock_agent.chat(prompt)
+            brief_md = (await response.text()).strip()
+    except Exception as e:
+        print(f"警告：Gemini API 暫時無法回應（{e}），改用內建即時數據摘要備援...")
+        brief_md = build_fallback_brief_md(picks_data, perf_data, stock_research, str(e))
 
     brief_md_path = BASE_DIR / "ai_brief.md"
     brief_md_path.write_text(brief_md, encoding="utf-8")

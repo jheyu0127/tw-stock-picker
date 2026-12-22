@@ -424,6 +424,55 @@ def calc_suggested_buy_zone(
     }
 
 
+def calc_suggested_sell_zone(
+    close: float,
+    ma60: float,
+    atr14: float,
+    is_etf: bool = False,
+) -> dict:
+    """依季線過熱乖離（+35%～+50%）× ATR14 波動倍數，計算上檔過熱分批減碼／賣出參考區間。
+
+    設計原則（保留主升段獲利空間，不設過緊的固定停利）：
+    - 核心 ETF（0050）：原則依大盤均線開關出場（破季線降半倉、雙破半年線與月線空手），不設固定停利上限。
+    - 衛星龍頭股：
+      - 下緣（第一批減碼點）：取 max(現價+15%, min(季線×1.35, 現價+25%), 現價+2.5×ATR14)
+      - 上緣（過熱分批獲利點）：取 max(下緣×1.10, min(季線×1.50, 現價+40%), 現價+4.5×ATR14)
+      - 全面對齊台股合法升降檔位（Tick Size）。
+    """
+    if is_etf:
+        return {
+            "sell_low": None,
+            "sell_high": None,
+            "sell_mid": "依大盤開關",
+            "zone_str": "破季線減半",
+            "upside_pct": None,
+            "basis": "核心部位依 0050 均線開關",
+        }
+
+    atr = atr14 if atr14 > 0 else close * 0.03
+    bias_target_low = min(ma60 * 1.35, close * 1.25) if ma60 > 0 else close * 1.20
+    bias_target_high = min(ma60 * 1.50, close * 1.40) if ma60 > 0 else close * 1.35
+
+    raw_low = max(close * 1.15, bias_target_low, close + 2.5 * atr)
+    raw_high = max(raw_low * 1.10, bias_target_high, close + 4.5 * atr)
+
+    sell_low = round_tw_tick(raw_low, is_etf=False)
+    sell_high = round_tw_tick(raw_high, is_etf=False)
+    if sell_low >= sell_high:
+        sell_high = round_tw_tick(sell_low * 1.08, is_etf=False)
+    sell_mid = round_tw_tick((sell_low + sell_high) / 2.0, is_etf=False)
+    upside_pct = round((sell_mid / close - 1.0) * 100.0, 1) if close > 0 else 0.0
+    zone_str = f"{format_tw_price(sell_low, False)}～{format_tw_price(sell_high, False)}"
+    return {
+        "sell_low": sell_low,
+        "sell_high": sell_high,
+        "sell_mid": sell_mid,
+        "zone_str": zone_str,
+        "upside_pct": upside_pct,
+        "basis": "過熱減碼｜季線乖離35~50%／ATR",
+    }
+
+
 # ==========================================
 # 3. 免費官方資料：真總市值（股本／面額）、近 5 日投信籌碼、注意／處置股
 # ==========================================
@@ -1390,13 +1439,15 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                 "建議買進價": bz0["buy_mid"],
                 "建議買進區間": bz0["zone_str"],
                 "買價依據": bz0["basis"],
+                "建議賣出價": "依大盤開關",
+                "建議賣出區間": "破季線減半",
+                "賣價依據": "核心部位依 0050 均線開關",
                 "季線(60MA)": round(ma60_0, 2),
                 "20%災難底線": "依大盤開關",
                 "營收YoY(%)": "—",
                 "累計YoY(%)": "—",
                 "60日漲幅(%)": round(regime["mom60_0050"], 1),
                 "120日漲幅(%)": round(regime["mom120_0050"], 1),
-                "趨勢R²": "—",
                 "投信買超(張)": "—",
                 "投信5日買超(張)": "—",
                 "投信5日買超天數": "—",
@@ -1420,6 +1471,12 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                 ma5=float(r["MA5"]),
                 ma10=float(r["MA10"]),
                 ma20=float(r["MA20"]),
+                ma60=float(r["MA60"]),
+                atr14=float(r["ATR14"]),
+                is_etf=False,
+            )
+            sz = calc_suggested_sell_zone(
+                close=px,
                 ma60=float(r["MA60"]),
                 atr14=float(r["ATR14"]),
                 is_etf=False,
@@ -1458,13 +1515,15 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                     "建議買進價": bz["buy_mid"],
                     "建議買進區間": bz["zone_str"],
                     "買價依據": bz["basis"],
+                    "建議賣出價": sz["sell_mid"],
+                    "建議賣出區間": sz["zone_str"],
+                    "賣價依據": sz["basis"],
                     "季線(60MA)": round(float(r["MA60"]), 2),
                     "20%災難底線": round(px * (1.0 - DISASTER_SL_PCT), 2),
                     "營收YoY(%)": round(float(r["RevYoY"]), 1),
                     "累計YoY(%)": round(float(r["CumYoY"]), 1),
                     "60日漲幅(%)": round(float(r["Mom60"]) * 100.0, 1),
                     "120日漲幅(%)": round(float(r["Mom120"]) * 100.0, 1),
-                    "趨勢R²": round(float(r["TrendR2_60"]), 2),
                     "投信買超(張)": int(round(float(r["TrustNet"]) / 1000.0)),
                     "投信5日買超(張)": int(round(float(r["TrustNet5D"]) / 1000.0)),
                     "投信5日買超天數": int(r["TrustBuyDays5D"]),
@@ -1495,13 +1554,15 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
             "建議買進價": "—",
             "建議買進區間": "—",
             "買價依據": "—",
+            "建議賣出價": "—",
+            "建議賣出區間": "—",
+            "賣價依據": "—",
             "季線(60MA)": "—",
             "20%災難底線": "—",
             "營收YoY(%)": "—",
             "累計YoY(%)": "—",
             "60日漲幅(%)": "—",
             "120日漲幅(%)": "—",
-            "趨勢R²": "—",
             "投信買超(張)": "—",
             "投信5日買超(張)": "—",
             "投信5日買超天數": "—",
@@ -1585,15 +1646,22 @@ def render_html_report(
         else:
             buy_cell_html = "—"
 
+        if isinstance(row["建議賣出價"], (int, float)):
+            sp_str = format_tw_price(float(row["建議賣出價"]), is_etf=False)
+            sz_str = str(row["建議賣出區間"])
+            sell_cell_html = f"{sp_str}<br><span style=\"font-size: 10px; color: #64748b; font-weight: 400;\">{sz_str}</span>"
+        elif row["建議賣出價"] not in ("—", "", None):
+            sell_cell_html = f"{row['建議賣出價']}<br><span style=\"font-size: 10px; color: #64748b; font-weight: 400;\">{row['建議賣出區間']}</span>"
+        else:
+            sell_cell_html = "—"
+
         ma60_str = f"{row['季線(60MA)']:.2f}" if isinstance(row["季線(60MA)"], (int, float)) else str(row["季線(60MA)"])
         sl_str = f"{row['20%災難底線']:.2f}" if isinstance(row["20%災難底線"], (int, float)) else str(row["20%災難底線"])
 
         yoy_str = f"{row['營收YoY(%)']:+.1f}%" if isinstance(row["營收YoY(%)"], (int, float)) else "—"
         cum_str = f"累計{row['累計YoY(%)']:+.1f}%" if isinstance(row["累計YoY(%)"], (int, float)) else ""
         m60_str = f"{row['60日漲幅(%)']:+.1f}%" if isinstance(row["60日漲幅(%)"], (int, float)) else "—"
-        m120_part = f"半年{row['120日漲幅(%)']:+.1f}%" if isinstance(row["120日漲幅(%)"], (int, float)) else ""
-        r2_part = f"R² {row['趨勢R²']:.2f}" if isinstance(row.get("趨勢R²"), (int, float)) else ""
-        m120_str = "｜".join([p for p in [m120_part, r2_part] if p])
+        m120_str = f"半年{row['120日漲幅(%)']:+.1f}%" if isinstance(row["120日漲幅(%)"], (int, float)) else ""
 
         if isinstance(row["投信5日買超(張)"], (int, float)):
             t5 = int(row["投信5日買超(張)"])
@@ -1632,6 +1700,7 @@ def render_html_report(
         </td>
         <td style="padding: 10px 6px; text-align: right; font-weight: 600; color: #0f172a;">{px_str}</td>
         <td style="padding: 10px 6px; text-align: right; font-weight: 700; color: #b45309;">{buy_cell_html}</td>
+        <td style="padding: 10px 6px; text-align: right; font-weight: 700; color: #be123c;">{sell_cell_html}</td>
         <td style="padding: 10px 6px; text-align: right; color: #475569;">{ma60_str}</td>
         <td style="padding: 10px 6px; text-align: right; color: #16a34a; font-weight: 600;">{sl_str}</td>
         <td style="padding: 10px 6px; text-align: right; color: #dc2626; font-weight: 600;">
@@ -1713,6 +1782,7 @@ def render_html_report(
             <th style="padding: 10px 6px; text-align: left;">名稱／市值</th>
             <th style="padding: 10px 6px; text-align: right;">收盤價</th>
             <th style="padding: 10px 6px; text-align: right;">建議買進價</th>
+            <th style="padding: 10px 6px; text-align: right;">建議賣出區間</th>
             <th style="padding: 10px 6px; text-align: right;">季線(60MA)</th>
             <th style="padding: 10px 6px; text-align: right;">20%災難底線</th>
             <th style="padding: 10px 6px; text-align: right;">營收成長</th>
@@ -1774,7 +1844,7 @@ def render_html_report(
     <div style="padding: 14px 26px; background-color: #f1f5f9; border-top: 1px solid #e2e8f0; font-size: 12px; color: #475569; line-height: 1.6;">
       <strong>執行紀律備忘：</strong>
       1. 衛星股已自動剔除處置股、本業虧損（EPS/營益率 ≤ 0）與無投信之融資暴衝股；僅保留 20% 極端災難底線，不設 12% 緊停損或固定停利。&nbsp;
-      2. 「建議買進價（區間）」依月線乖離分級、5/10/20 日均線支撐與 14 日 ATR 波動自動換算並對齊台股合法檔位；空手期僅作後續承接參考。&nbsp;
+      2. 「建議買進價」依月線乖離分級、5/10/20 日均線支撐與 14 日 ATR 波動自動換算；「建議賣出區間」則對應上檔季線過熱乖離（+35%～+50%）與 2.5～4.5 倍 ATR 作為分批減碼參考（皆對齊台股合法檔位；空手期僅作後續操作參考）。&nbsp;
       3. 資料狀態：TWSE 籌碼 {market_info['latest_twse_date']}（{market_info['chip_days_count']}日累計）｜0050 報價 {regime['yf_latest_date']}（{regime['source_0050']}）｜上櫃連線：{market_info['tpex_status']}
     </div>
   </div>
