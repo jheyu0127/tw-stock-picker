@@ -1,0 +1,24 @@
+# 機密環境變數（切勿提交至 Git）
+.env
+
+# Python 虛擬環境與快取
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 單次執行產出之暫存報表與圖檔（歷史快照僅保留於 history/）
+report.html
+tw_all_free_picks.csv
+picks_summary.json
+performance_summary.csv
+performance_detail.csv
+performance_summary.json
+performance_chart.png
+ai_brief.md
+
+# 作業系統與編輯器暫存檔
+.DS_Store
+Thumbs.db
+.vscode/

@@ -31,11 +31,33 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: 執行台股雙引擎量化程式 (v4.0)
+      - name: 執行台股雙引擎量化程式 (v4.1)
         run: |
           python free_tw_all_picker.py
 
-      - name: 寄送 HTML 雙引擎週報（含 CSV 附件）
+      - name: 暫存本期選股快照並執行歷史對帳繪圖
+        id: track_perf
+        continue-on-error: true
+        run: |
+          mkdir -p history
+          cp tw_all_free_picks.csv "history/picks_${{ steps.tw_date.outputs.today }}.csv"
+          python track_performance.py --rebalance-mode policy
+          if [ -f "performance_chart.png" ]; then
+            echo "attachments=tw_all_free_picks.csv,performance_chart.png" >> "$GITHUB_OUTPUT"
+          else
+            echo "attachments=tw_all_free_picks.csv" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: （選用）執行 Antigravity AI 質化分析嵌入週報
+        if: ${{ secrets.GEMINI_API_KEY != '' }}
+        continue-on-error: true
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          pip install google-antigravity || true
+          python ai_stock_agent.py --mode report --optional
+
+      - name: 寄送 HTML 雙引擎週報（含 CSV 與對帳圖附件）
         uses: dawidd6/action-send-mail@v3
         with:
           server_address: smtp.gmail.com
@@ -43,11 +65,11 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "【台股雙引擎週報 ${{ steps.tw_date.outputs.today }}】50% 0050擇時 + 50% 龍頭動能 Top 4"
+          subject: "【台股雙引擎週報 ${{ steps.tw_date.outputs.today }}】50% 0050擇時 + 50% 龍頭動能 Top 4 (v4.1)"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Stock Bot <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://report.html
-          attachments: tw_all_free_picks.csv
+          attachments: ${{ steps.track_perf.outputs.attachments || 'tw_all_free_picks.csv' }}
 
       - name: 自動存檔 CSV 至 history 資料夾並推送回 Repo
         run: |
