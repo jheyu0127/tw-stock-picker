@@ -13,12 +13,14 @@ import requests
 import yfinance as yf
 
 # ==========================================
-# 1. 架構 1 核心參數設定（50% 0050 擇時 + 50% 龍頭動能 Top 4｜v4.2b）
+# 1. 架構 1 核心參數設定（50% 0050 擇時 + 50% 龍頭動能 Top 4｜v4.2 完整版）
 # ==========================================
 TOTAL_BUDGET = 100000            # 總預算（新台幣 10 萬元）
 CORE_RATIO = 0.50                # 核心部位：0050 擇時（50%）
 SAT_RATIO = 0.50                 # 衛星部位：龍頭動能（50%）
 TOP_N = 4                        # 滿倉期衛星最多持股檔數（半倉期自動縮為 Top 2）
+RANK_BUFFER_HOLD_N = 8           # v4.2：換股緩衝排名（買前 4、舊持股仍在合格前 8 名則續抱省稅費）
+HISTORY_DIR = "history"          # 歷史選股快照資料夾（供讀取上期持股）
 
 LEADER_POOL_SIZE = 180           # v4.2b：真總市值龍頭池（上市櫃總市值前 180 大）
 SHORTLIST_N = 90                 # 送入還原日 K 精算 20 日均量與 60/120 日動能之上限
@@ -1061,7 +1063,47 @@ def evaluate_market_regime(market_info: dict) -> dict:
 # ==========================================
 # 7. 衛星部位：三階段漏斗（真市值龍頭池 ＋ 技術與處置濾網 ＋ FinMind 財報/融資體檢）
 # ==========================================
-def select_satellite_stocks(all_stocks: pd.DataFrame, regime: dict, chip_days_count: int) -> tuple[pd.DataFrame, str]:
+def load_previous_satellite_holdings(history_dir: str = HISTORY_DIR) -> tuple[set[str], str | None]:
+    """讀取 history/ 中最新一期非今日快照的實際衛星持股代號（供 v4.2 換股緩衝 Top 8 使用）"""
+    h_path = BASE_DIR / history_dir
+    if not h_path.exists():
+        return set(), None
+    now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
+    today_str = now_tw.strftime("%Y-%m-%d")
+
+    candidates = []
+    for p in sorted(h_path.glob("picks_*.csv")):
+        m = re.search(r"picks_(\d{4}-\d{2}-\d{2})\.csv$", p.name)
+        if not m:
+            continue
+        dt_str = m.group(1)
+        if dt_str < today_str:
+            candidates.append((dt_str, p))
+
+    if not candidates:
+        return set(), None
+
+    latest_dt, latest_file = candidates[-1]
+    try:
+        df_prev = pd.read_csv(latest_file, dtype={"代號": str})
+        held: set[str] = set()
+        for _, r in df_prev.iterrows():
+            code = str(r.get("代號", "")).strip()
+            role = str(r.get("部位角色", "")).strip()
+            shares = float(pd.to_numeric(r.get("建議零股股數", 0), errors="coerce") or 0.0)
+            if code not in ("0050", "TWD", "") and not role.startswith("觀察") and shares > 0:
+                held.add(code)
+        return held, latest_dt
+    except Exception:
+        return set(), None
+
+
+def select_satellite_stocks(
+    all_stocks: pd.DataFrame,
+    regime: dict,
+    chip_days_count: int,
+    prev_sat_codes: set[str] | None = None,
+) -> tuple[pd.DataFrame, str]:
     """執行三階段龍頭動能篩選，並於空手模式下自動轉為觀察名單"""
     pos_scale = regime["pos_scale"]
     target_sat_n = regime["target_sat_n"]
@@ -1199,23 +1241,18 @@ def select_satellite_stocks(all_stocks: pd.DataFrame, regime: dict, chip_days_co
     fm_df = audit_candidates_with_finmind(audit_codes)
     ranked = ranked.merge(fm_df, on="Code", how="left")
 
-    selected_idx = []
-    skipped_corr = 0
+    # 先套用 FinMind 獲利品質與融資過熱濾網，建立「最終合格排序池」
+    qualified_indices = []
     skipped_quality = 0
     skipped_margin = 0
 
     for idx, r in ranked.iterrows():
-        if len(selected_idx) >= watch_target_n:
-            break
-
-        # 獲利品質硬濾網（僅在有取得季報數據時套用）
         eps_val = r.get("EPSLatest", np.nan)
         opm_val = r.get("OpMarginPct", np.nan)
         if (pd.notna(eps_val) and float(eps_val) <= 0.0) or (pd.notna(opm_val) and float(opm_val) <= 0.0):
             skipped_quality += 1
             continue
 
-        # 散戶融資過熱濾網（無投信買盤且融資 10 日暴增 > 25%，或融資使用率 > 45% 且續增）
         trust_5d = float(r.get("TrustNet5D", 0.0))
         mg_chg = r.get("MarginChg10DPct", np.nan)
         mg_use = r.get("MarginUsagePct", np.nan)
@@ -1227,29 +1264,68 @@ def select_satellite_stocks(all_stocks: pd.DataFrame, regime: dict, chip_days_co
                 skipped_margin += 1
                 continue
 
-        # 族群相關性去重（上限 0.75）
-        cand_ret = returns_map.get(r["Code"])
-        too_corr = False
-        if cand_ret is not None:
-            for s_i in selected_idx:
-                sel_ret = returns_map.get(ranked.loc[s_i, "Code"])
-                if sel_ret is not None:
-                    aligned = pd.concat([cand_ret, sel_ret], axis=1).dropna()
-                    if len(aligned) >= 20:
-                        cv = float(aligned.iloc[:, 0].corr(aligned.iloc[:, 1]))
-                        if not np.isnan(cv) and cv > MAX_PAIR_CORR:
-                            too_corr = True
-                            break
-        if not too_corr:
+        qualified_indices.append(idx)
+
+    qualified = ranked.loc[qualified_indices].copy().reset_index(drop=True)
+    if qualified.empty:
+        return pd.DataFrame(), "通過技術濾網之龍頭股未通過 FinMind 獲利品質與融資過熱體檢，本期維持現金觀望。"
+
+    prev_held = set(prev_sat_codes or set())
+
+    def is_too_correlated(cand_code: str, chosen_list: list[int]) -> bool:
+        cand_ret = returns_map.get(cand_code)
+        if cand_ret is None:
+            return False
+        for s_i in chosen_list:
+            sel_ret = returns_map.get(qualified.loc[s_i, "Code"])
+            if sel_ret is not None:
+                aligned = pd.concat([cand_ret, sel_ret], axis=1).dropna()
+                if len(aligned) >= 20:
+                    cv = float(aligned.iloc[:, 0].corr(aligned.iloc[:, 1]))
+                    if not np.isnan(cv) and cv > MAX_PAIR_CORR:
+                        return True
+        return False
+
+    selected_idx: list[int] = []
+    hold_status_map: dict[int, str] = {}
+    skipped_corr = 0
+    kept_by_buffer = 0
+
+    # v4.2 換股緩衝（Rank Buffer）：非空手期時，舊持股若仍在合格池前 8 名內則優先續抱省稅費
+    if not watch_only and prev_held:
+        buffer_slice = qualified.head(RANK_BUFFER_HOLD_N)
+        for idx, r in buffer_slice.iterrows():
+            if len(selected_idx) >= watch_target_n:
+                break
+            if r["Code"] in prev_held:
+                if not is_too_correlated(r["Code"], selected_idx):
+                    selected_idx.append(idx)
+                    hold_status_map[idx] = f"續抱(前{RANK_BUFFER_HOLD_N}緩衝)"
+                    kept_by_buffer += 1
+                else:
+                    skipped_corr += 1
+
+    # 依評分由高至低補齊剩餘名額
+    for idx, r in qualified.iterrows():
+        if len(selected_idx) >= watch_target_n:
+            break
+        if idx in selected_idx:
+            continue
+        if not is_too_correlated(r["Code"], selected_idx):
             selected_idx.append(idx)
+            hold_status_map[idx] = "觀察追蹤" if watch_only else ("續抱" if r["Code"] in prev_held else "新進")
         else:
             skipped_corr += 1
 
-    sat_picks = ranked.loc[selected_idx].copy().reset_index(drop=True)
+    sat_picks = qualified.loc[selected_idx].copy()
+    sat_picks["HoldStatus"] = [hold_status_map[i] for i in selected_idx]
+    sat_picks = sat_picks.reset_index(drop=True)
+
+    buffer_msg = f"、換股緩衝續抱 {kept_by_buffer} 檔（前 {RANK_BUFFER_HOLD_N} 緩衝）" if kept_by_buffer > 0 else ""
     filter_stats = (
         f"自{pool_label}精篩 {len(strict_pool)} 檔（剔除處置股 {excluded_punish} 檔）"
         f"，再經 FinMind 體檢（淘汰本業獲利不佳 {skipped_quality} 檔、融資過熱 {skipped_margin} 檔）"
-        f"與相關性去重（上限 {MAX_PAIR_CORR:.2f}，跳過 {skipped_corr} 檔）"
+        f"與相關性去重（上限 {MAX_PAIR_CORR:.2f}，跳過 {skipped_corr} 檔{buffer_msg}）"
     )
     if watch_only:
         note = (
@@ -1303,6 +1379,7 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                 "營益率(%)": "—",
                 "近4季現金流(億)": "—",
                 "10日融資(%)": "—",
+                "換股狀態": "核心續抱",
                 "風險標記": "正常",
                 "綜合評分": "主控核心",
                 "目標預算(元)": core_budget,
@@ -1369,6 +1446,7 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                     "營益率(%)": opm,
                     "近4季現金流(億)": cfo,
                     "10日融資(%)": mg_chg,
+                    "換股狀態": str(r.get("HoldStatus", "觀察追蹤" if watch_only else "新進")),
                     "風險標記": risk_flag,
                     "綜合評分": round(float(r["FinalScore"]), 3),
                     "目標預算(元)": target_b,
@@ -1404,6 +1482,7 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
             "營益率(%)": "—",
             "近4季現金流(億)": "—",
             "10日融資(%)": "—",
+            "換股狀態": "—",
             "風險標記": "—",
             "綜合評分": "—",
             "目標預算(元)": cash_reserve,
@@ -1567,9 +1646,9 @@ def render_html_report(
 
     <!-- 頂部標題 -->
     <div style="background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%); color: #ffffff; padding: 22px 26px;">
-      <h2 style="margin: 0 0 6px 0; font-size: 21px;">📊 台股雙引擎量化週報 v4.2b｜50% 0050 擇時 ＋ 50% 真市值龍頭動能 Top {TOP_N}</h2>
+      <h2 style="margin: 0 0 6px 0; font-size: 21px;">📊 台股雙引擎量化週報 v4.2｜50% 0050 擇時 ＋ 50% 真市值龍頭動能 Top {TOP_N}</h2>
       <p style="margin: 0; font-size: 13px; color: #cbd5e1;">
-        產生時間：{run_date} &nbsp;|&nbsp; 總預算：{TOTAL_BUDGET:,} 元 &nbsp;|&nbsp; 真總市值 Top {LEADER_POOL_SIZE} ＋ FinMind 財報／融資體檢 ＋ 三因子評分
+        產生時間：{run_date} &nbsp;|&nbsp; 總預算：{TOTAL_BUDGET:,} 元 &nbsp;|&nbsp; 真總市值 Top {LEADER_POOL_SIZE} ＋ FinMind 體檢 ＋ 換股緩衝 Top {RANK_BUFFER_HOLD_N}
       </p>
     </div>
 
@@ -1684,14 +1763,16 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
 
     market_info = load_market_data()
     regime = evaluate_market_regime(market_info)
+    prev_sat_codes, prev_snap_dt = load_previous_satellite_holdings(HISTORY_DIR)
     sat_picks, sat_filter_note = select_satellite_stocks(
         market_info["all_stocks"],
         regime,
         market_info["chip_days_count"],
+        prev_sat_codes=prev_sat_codes,
     )
     display_df, stats = build_portfolio_table(regime, sat_picks)
 
-    print("\n5/5 === v4.2b 架構 1（50% 0050 擇時 + 50% 真市值龍頭動能）最終配置清單 ===")
+    print("\n5/5 === v4.2 架構 1（50% 0050 擇時 + 50% 真市值龍頭動能 + 換股緩衝 Top 8）最終配置清單 ===")
     print(f"主開關狀態：{regime['switch_title']}")
     print(
         f"資料狀態：TWSE 籌碼 {market_info['latest_twse_date']}（{market_info['chip_days_count']} 日累計）｜"
@@ -1718,9 +1799,11 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
 
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     summary_payload = {
-        "version": "4.2b",
+        "version": "4.2",
         "generated_at_tw": now_tw.strftime("%Y-%m-%d %H:%M:%S"),
         "is_rebalance_week": 14 <= now_tw.day <= 20,
+        "prev_snapshot_date": prev_snap_dt,
+        "prev_satellite_holdings": sorted(prev_sat_codes),
         "data_dates": {
             "twse_chips": market_info["latest_twse_date"],
             "chip_lookback_days": market_info["chip_days_count"],

@@ -17,6 +17,11 @@ performance_detail.csv
 performance_summary.json
 performance_chart.png
 ai_brief.md
+backtest_cache/
+backtest_comparison.csv
+backtest_comparison.json
+backtest_lab_chart.png
+backtest_summary.html
 
 # 作業系統與編輯器暫存檔
 .DS_Store

@@ -157,6 +157,7 @@ def collect_stock_research(targets: list[dict]) -> list[dict]:
                 "op_margin_pct": item.get("營益率(%)"),
                 "cfo_ttm_billion": item.get("近4季現金流(億)"),
                 "margin_chg_10d_pct": item.get("10日融資(%)"),
+                "hold_status": item.get("換股狀態"),
                 "risk_flag": item.get("風險標記"),
                 "score": item.get("綜合評分"),
                 "exchange_alert": alert_info if alert_info else {"tags": ["正常（無注意／處置公告）"], "details": []},

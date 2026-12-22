@@ -31,7 +31,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: 執行台股雙引擎量化程式 (v4.2b)
+      - name: 執行台股雙引擎量化程式 (v4.2)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: |
@@ -70,7 +70,7 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "【台股雙引擎週報 ${{ steps.tw_date.outputs.today }}】50% 0050擇時 + 50% 真市值龍頭動能 Top 4 (v4.2b)"
+          subject: "【台股雙引擎週報 ${{ steps.tw_date.outputs.today }}】50% 0050擇時 + 50% 真市值龍頭動能 Top 4 (v4.2)"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Stock Bot <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://report.html

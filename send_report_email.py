@@ -155,13 +155,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="本地端寄送台股雙引擎量化週報")
     parser.add_argument("--report", default="report.html", help="HTML 週報路徑（預設：report.html）")
     parser.add_argument("--subject", default=None, help="自訂信件主旨")
+    parser.add_argument(
+        "--extra-attach",
+        nargs="*",
+        default=[],
+        help="額外隨信附檔之檔名清單（例如 backtest_lab_chart.png backtest_comparison.csv）",
+    )
     args = parser.parse_args()
 
     report_file = BASE_DIR / args.report
     attach_files = [
         BASE_DIR / "tw_all_free_picks.csv",
         BASE_DIR / "performance_chart.png",
-    ]
+    ] + [BASE_DIR / name for name in args.extra_attach]
     try:
         send_report(report_file, attach_files, subject=args.subject)
         return 0
