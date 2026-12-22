@@ -49,7 +49,7 @@ jobs:
           fi
 
       - name: （選用）執行 Antigravity AI 質化分析嵌入週報
-        if: ${{ secrets.GEMINI_API_KEY != '' }}
+        if: ${{ secrets.GEMINI_API_KEY != 'AQ.Ab8RN6JE5DqkhI7f1BSlkDdTkibAQyRiWnZ13j8QVBjNXQN0WQ' }}
         continue-on-error: true
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
