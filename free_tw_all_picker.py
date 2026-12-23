@@ -22,6 +22,8 @@ TOP_N = 4                        # 滿倉期衛星最多持股檔數（半倉期
 RANK_BUFFER_HOLD_N = 8           # v4.2：換股緩衝排名（買前 4、舊持股仍在合格前 8 名則續抱省稅費）
 TREND_R2_SUBWEIGHT = 0.25        # v4.3：60 日趨勢平滑度 R² 佔動能因子子權重（回測 Sharpe 2.04 冠軍）
 HISTORY_DIR = "history"          # 歷史選股快照資料夾（供讀取上期持股）
+LONG_TERM_HOLDINGS_FILE = "long_term_holdings.csv"  # 真實長線持股紀錄檔（優先作為換股緩衝與再平衡對帳依據）
+REBALANCE_MIN_DELTA_TWD = 3000   # 續抱微調門檻（差額 < 3,000 元免動，節省零股手續費與稅金）
 
 LEADER_POOL_SIZE = 180           # v4.2b：真總市值龍頭池（上市櫃總市值前 180 大）
 SHORTLIST_N = 90                 # 送入還原日 K 精算 20 日均量與 60/120 日動能之上限
@@ -1235,8 +1237,76 @@ def evaluate_market_regime(market_info: dict) -> dict:
 # ==========================================
 # 7. 衛星部位：三階段漏斗（真市值龍頭池 ＋ 技術與處置濾網 ＋ FinMind 財報/融資體檢）
 # ==========================================
-def load_previous_satellite_holdings(history_dir: str = HISTORY_DIR) -> tuple[set[str], str | None]:
-    """讀取 history/ 中最新一期非今日快照的實際衛星持股代號（供 v4.2 換股緩衝 Top 8 使用）"""
+def fetch_upcoming_exdiv_30d(days_ahead: int = 30) -> dict[str, str]:
+    """抓取 TWSE（TWT48U_ALL）與 TPEx（tpex_exright_prepost）未來 30 天內除權息預告"""
+    now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
+    start_str = now_tw.date().strftime("%Y-%m-%d")
+    end_str = (now_tw.date() + datetime.timedelta(days=days_ahead)).strftime("%Y-%m-%d")
+    exdiv_map: dict[str, str] = {}
+
+    try:
+        rows_l = fetch_json("https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL", retries=2, delay=2)
+        for r in rows_l:
+            code = str(r.get("Code", "")).strip()
+            ex_dt = _roc_to_iso_date(r.get("Date", ""))
+            if not (code and ex_dt and start_str <= ex_dt <= end_str):
+                continue
+            kind = str(r.get("Exdividend", "除權息")).strip() or "除權息"
+            if kind in ("息", "權", "權息"):
+                kind = f"除{kind}"
+            cash = pd.to_numeric(str(r.get("CashDividend", "")).replace(",", ""), errors="coerce")
+            cash_txt = f"({float(cash):.2f}元)" if (pd.notna(cash) and float(cash) > 0) else ""
+            exdiv_map[code] = f"📅 {ex_dt} {kind}{cash_txt}"
+    except Exception:
+        pass
+
+    try:
+        rows_o = fetch_json("https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost", retries=2, delay=2)
+        for r in rows_o:
+            code = str(r.get("SecuritiesCompanyCode", "")).strip()
+            ex_dt = _roc_to_iso_date(r.get("ExRrightsExDividendDate", ""))
+            if not (code and ex_dt and start_str <= ex_dt <= end_str):
+                continue
+            kind = str(r.get("ExRrightsExDividend", "除權息")).strip() or "除權息"
+            cash = pd.to_numeric(str(r.get("CashDividend", "")).replace(",", ""), errors="coerce")
+            cash_txt = f"({float(cash):.2f}元)" if (pd.notna(cash) and float(cash) > 0) else ""
+            exdiv_map[code] = f"📅 {ex_dt} {kind}{cash_txt}"
+    except Exception:
+        pass
+
+    return exdiv_map
+
+
+def load_long_term_holdings(holdings_file: str = LONG_TERM_HOLDINGS_FILE) -> pd.DataFrame:
+    """讀取真實長線持股紀錄檔 long_term_holdings.csv"""
+    p = BASE_DIR / holdings_file
+    cols = ["代號", "市場", "名稱", "類型", "股數", "買進均價", "進場日", "備註"]
+    if not p.exists():
+        return pd.DataFrame(columns=cols)
+    try:
+        df = pd.read_csv(p, dtype={"代號": str})
+        if df.empty:
+            return pd.DataFrame(columns=cols)
+        df["代號"] = df["代號"].astype(str).str.strip()
+        df["股數"] = pd.to_numeric(df["股數"], errors="coerce").fillna(0.0)
+        df["買進均價"] = pd.to_numeric(df["買進均價"], errors="coerce").fillna(0.0)
+        return df[(df["代號"] != "") & (df["代號"].str.lower() != "nan") & (df["股數"] > 0)].copy()
+    except Exception as e:
+        print(f"警告：讀取 {holdings_file} 失敗 -> {e}")
+        return pd.DataFrame(columns=cols)
+
+
+def load_previous_satellite_holdings(history_dir: str = HISTORY_DIR, real_holdings: pd.DataFrame | None = None) -> tuple[set[str], str | None]:
+    """優先使用 long_term_holdings.csv 真實衛星庫存；若為空則退回 history/ 最新非今日快照（供 v4.3 Top 8 緩衝）"""
+    if real_holdings is not None and not real_holdings.empty:
+        real_sats = {
+            str(r["代號"]).strip()
+            for _, r in real_holdings.iterrows()
+            if str(r["代號"]).strip() not in ("0050", "TWD", "")
+        }
+        if real_sats:
+            return real_sats, f"{LONG_TERM_HOLDINGS_FILE}(真實庫存)"
+
     h_path = BASE_DIR / history_dir
     if not h_path.exists():
         return set(), None
@@ -1515,10 +1585,182 @@ def select_satellite_stocks(
 
 
 # ==========================================
-# 8. 組裝完整投資組合配置表與產生 HTML 週報
+# 8. 組裝完整投資組合配置表、長線再平衡行動清單與 HTML 週報
 # ==========================================
-def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    """組裝完整零股配置清單（相容既有 CSV 欄位結構，並新增總市值、財報品質與融資指標）"""
+def build_rebalance_action_plan(
+    real_holdings: pd.DataFrame,
+    display_df: pd.DataFrame,
+    market_info: dict,
+    regime: dict,
+) -> dict:
+    """比對真實長線持股（long_term_holdings.csv）與本期目標配置，產出明確的買賣股數與 20% 災難底線檢核"""
+    if real_holdings is None or real_holdings.empty:
+        return {"has_holdings": False, "rows": [], "total_cost": 0, "total_value": 0, "total_pnl": 0, "total_ret_pct": 0.0}
+
+    # 建立目標部位對照表（空手觀察名單目標股數為 0）
+    target_map: dict[str, dict] = {}
+    for _, r in display_df.iterrows():
+        code = str(r.get("代號", "")).strip()
+        if code in ("TWD", ""):
+            continue
+        role = str(r.get("部位角色", ""))
+        t_shares = 0 if role.startswith("觀察") else int(pd.to_numeric(r.get("建議零股股數", 0), errors="coerce") or 0)
+        target_map[code] = {
+            "role": role,
+            "name": str(r.get("名稱", code)),
+            "market": str(r.get("市場", "")),
+            "price": float(pd.to_numeric(r.get("收盤價", np.nan), errors="coerce")),
+            "buy_mid": r.get("建議買進價", "—"),
+            "target_shares": t_shares,
+            "target_amt": 0 if role.startswith("觀察") else int(pd.to_numeric(r.get("預估投入(元)", 0), errors="coerce") or 0),
+        }
+
+    # 建立全市場最新收盤對照表（已採用即時 TWSE MI_INDEX + TPEx）
+    all_df = market_info.get("all_stocks", pd.DataFrame())
+    px_lookup: dict[str, tuple[float, str, str]] = {"0050": (float(regime["p0"]), "ETF", "元大台灣50")}
+    if not all_df.empty:
+        for _, r in all_df.iterrows():
+            c = str(r.get("Code", "")).strip()
+            p = float(pd.to_numeric(r.get("Close", np.nan), errors="coerce"))
+            if c and np.isfinite(p) and p > 0:
+                px_lookup[c] = (p, str(r.get("Market", "")), str(r.get("Name", c)))
+
+    buy_fee = 0.001425
+    sell_fee = 0.001425
+    pos_scale = float(regime["pos_scale"])
+
+    action_rows: list[dict] = []
+    seen_codes: set[str] = set()
+    total_cost = 0.0
+    total_net_val = 0.0
+
+    # 1. 先檢核目前實際持有的每一檔長線部位
+    for _, h in real_holdings.iterrows():
+        code = str(h["代號"]).strip()
+        seen_codes.add(code)
+        shares = int(round(float(h["股數"])))
+        cost_px = float(h["買進均價"])
+        mkt = str(h.get("市場", "")).strip()
+        name = str(h.get("名稱", code)).strip()
+        h_type = str(h.get("類型", "核心" if code == "0050" else "衛星")).strip()
+
+        if code in px_lookup:
+            curr_px, auto_mkt, auto_name = px_lookup[code]
+            if not mkt or mkt.lower() == "nan":
+                mkt = auto_mkt
+            if not name or name.lower() == "nan" or name == code:
+                name = auto_name
+        else:
+            sfx = ".TWO" if mkt == "上櫃" else ".TW"
+            df_fb = fetch_ohlcv_retry(f"{code}{sfx}", period="1mo")
+            curr_px = float(df_fb["Close"].iloc[-1]) if (df_fb is not None and not df_fb.empty) else np.nan
+
+        is_etf = (code == "0050") or (mkt == "ETF")
+        tax_rate = 0.001 if is_etf else 0.003
+
+        if np.isfinite(curr_px) and curr_px > 0 and cost_px > 0:
+            cost_amt = shares * cost_px * (1.0 + buy_fee)
+            net_val = shares * curr_px * (1.0 - sell_fee - tax_rate)
+            pnl = int(round(net_val - cost_amt))
+            ret_pct = round((net_val / cost_amt - 1.0) * 100.0, 2)
+            total_cost += cost_amt
+            total_net_val += net_val
+            disaster_sl = round(cost_px * (1.0 - DISASTER_SL_PCT), 2)
+            hit_disaster = (not is_etf) and (curr_px <= disaster_sl)
+        else:
+            pnl = "—"
+            ret_pct = "—"
+            disaster_sl = "—"
+            hit_disaster = False
+
+        tgt = target_map.get(code)
+        t_shares = tgt["target_shares"] if tgt else 0
+        delta_sh = t_shares - shares
+        delta_twd = abs(delta_sh * curr_px) if (np.isfinite(curr_px) and curr_px > 0) else 0.0
+
+        if hit_disaster:
+            action_tag = f"🛑 破20%災難底線｜清倉賣出 {shares:,} 股"
+            action_color = "#b91c1c"
+            row_bg = "#fef2f2"
+        elif pos_scale == 0.0:
+            action_tag = f"🔴 大盤轉空手｜清倉賣出 {shares:,} 股轉現金"
+            action_color = "#b91c1c"
+            row_bg = "#fef2f2"
+        elif t_shares == 0:
+            action_tag = f"🔄 跌出Top 8緩衝／降倉｜賣出 {shares:,} 股"
+            action_color = "#c2410c"
+            row_bg = "#fff7ed"
+        elif delta_twd < REBALANCE_MIN_DELTA_TWD:
+            action_tag = "✅ 續抱免動（差額 < 3,000 元省稅費）"
+            action_color = "#0f766e"
+            row_bg = "#ffffff"
+        elif delta_sh > 0:
+            action_tag = f"🟢 建議加碼買進 +{delta_sh:,} 股（約 {int(round(delta_twd)):,} 元）"
+            action_color = "#1d4ed8"
+            row_bg = "#eff6ff"
+        else:
+            action_tag = f"🟡 建議減碼賣出 {delta_sh:,} 股（約 {int(round(delta_twd)):,} 元）"
+            action_color = "#b45309"
+            row_bg = "#fffbeb"
+
+        action_rows.append(
+            {
+                "類型": h_type,
+                "代號": code,
+                "名稱": name,
+                "現有股數": shares,
+                "買進均價": round(cost_px, 2),
+                "最新收盤": round(curr_px, 2) if np.isfinite(curr_px) else "—",
+                "淨損益(元)": pnl,
+                "報酬率(%)": ret_pct,
+                "目標股數": t_shares,
+                "建議操作": action_tag,
+                "_color": action_color,
+                "_bg": row_bg,
+            }
+        )
+
+    # 2. 列出本期新入選但尚未持有的目標部位
+    for code, tgt in target_map.items():
+        if code in seen_codes or tgt["target_shares"] <= 0:
+            continue
+        bp_hint = f"（建議買價 {tgt['buy_mid']}）" if tgt["buy_mid"] not in ("—", "", None) else ""
+        action_rows.append(
+            {
+                "類型": "核心" if code == "0050" else "衛星",
+                "代號": code,
+                "名稱": tgt["name"],
+                "現有股數": 0,
+                "買進均價": "—",
+                "最新收盤": round(tgt["price"], 2) if np.isfinite(tgt["price"]) else "—",
+                "淨損益(元)": "—",
+                "報酬率(%)": "—",
+                "目標股數": tgt["target_shares"],
+                "建議操作": f"🟢 新進買進 +{tgt['target_shares']:,} 股（約 {tgt['target_amt']:,} 元）{bp_hint}",
+                "_color": "#1d4ed8",
+                "_bg": "#eff6ff",
+            }
+        )
+
+    tot_pnl = int(round(total_net_val - total_cost))
+    tot_ret = round((total_net_val / total_cost - 1.0) * 100.0, 2) if total_cost > 0 else 0.0
+    return {
+        "has_holdings": True,
+        "rows": action_rows,
+        "total_cost": int(round(total_cost)),
+        "total_value": int(round(total_net_val)),
+        "total_pnl": tot_pnl,
+        "total_ret_pct": tot_ret,
+    }
+
+
+def build_portfolio_table(
+    regime: dict,
+    sat_picks: pd.DataFrame,
+    exdiv_map: dict[str, str] | None = None,
+) -> tuple[pd.DataFrame, dict]:
+    """組裝完整零股配置清單（相容既有 CSV 欄位結構，並新增外資 5 日、融資過熱與 30 日除權息預告）"""
+    exdiv_map = exdiv_map or {}
     pos_scale = regime["pos_scale"]
     watch_only = pos_scale == 0.0
     p0 = regime["p0"]
@@ -1533,6 +1775,7 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
         core_shares = int(core_budget // p0)
         core_est = int(round(core_shares * p0))
         bz0 = regime["buy_zone_0050"]
+        ex_0050 = exdiv_map.get("0050", "")
         portfolio_rows.append(
             {
                 "部位角色": f"核心 0050 ({int(CORE_RATIO * pos_scale * 100)}%)",
@@ -1555,12 +1798,13 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                 "120日漲幅(%)": round(regime["mom120_0050"], 1),
                 "投信買超(張)": "—",
                 "投信5日買超(張)": "—",
+                "外資5日買超(張)": "—",
                 "投信5日買超天數": "—",
                 "營益率(%)": "—",
                 "近4季現金流(億)": "—",
                 "10日融資(%)": "—",
                 "換股狀態": "核心續抱",
-                "風險標記": "正常",
+                "風險標記": ex_0050 if ex_0050 else "正常",
                 "綜合評分": "主控核心",
                 "目標預算(元)": core_budget,
                 "建議零股股數": core_shares,
@@ -1607,6 +1851,11 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                 flags.append("⚠️注意股")
             if isinstance(cfo, (int, float)) and cfo < 0:
                 flags.append("⚠️現金流為負")
+            if isinstance(mg_chg, (int, float)) and mg_chg > 30.0:
+                flags.append("🔥融資過熱")
+            ex_tag = exdiv_map.get(str(r["Code"]).strip(), "")
+            if ex_tag:
+                flags.append(ex_tag)
             risk_flag = "／".join(flags) if flags else "正常"
 
             portfolio_rows.append(
@@ -1631,6 +1880,7 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
                     "120日漲幅(%)": round(float(r["Mom120"]) * 100.0, 1),
                     "投信買超(張)": int(round(float(r["TrustNet"]) / 1000.0)),
                     "投信5日買超(張)": int(round(float(r["TrustNet5D"]) / 1000.0)),
+                    "外資5日買超(張)": int(round(float(r.get("ForeignNet5D", 0.0)) / 1000.0)),
                     "投信5日買超天數": int(r["TrustBuyDays5D"]),
                     "營益率(%)": opm,
                     "近4季現金流(億)": cfo,
@@ -1670,6 +1920,7 @@ def build_portfolio_table(regime: dict, sat_picks: pd.DataFrame) -> tuple[pd.Dat
             "120日漲幅(%)": "—",
             "投信買超(張)": "—",
             "投信5日買超(張)": "—",
+            "外資5日買超(張)": "—",
             "投信5日買超天數": "—",
             "營益率(%)": "—",
             "近4季現金流(億)": "—",
@@ -1698,6 +1949,7 @@ def render_html_report(
     sat_filter_note: str,
     stats: dict,
     ai_brief_html: str | None = None,
+    rebalance_plan: dict | None = None,
 ) -> str:
     """產生 HTML 雙引擎專業週報 v4.2b（含真市值、建議買價、財報/融資品質與 AI 質化區塊）"""
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
@@ -1770,9 +2022,9 @@ def render_html_report(
 
         if isinstance(row["投信5日買超(張)"], (int, float)):
             t5 = int(row["投信5日買超(張)"])
-            t1 = int(row["投信買超(張)"]) if isinstance(row["投信買超(張)"], (int, float)) else 0
+            f5 = int(row["外資5日買超(張)"]) if isinstance(row.get("外資5日買超(張)"), (int, float)) else 0
             tdays = int(row["投信5日買超天數"]) if isinstance(row["投信5日買超天數"], (int, float)) else 0
-            trust_str = f"{t5:+,} 張<br><span style=\"font-size: 10px; color: #64748b; font-weight: 400;\">單日{t1:+,}｜買{tdays}天</span>"
+            trust_str = f"投信{t5:+,}<br><span style=\"font-size: 10px; color: #64748b; font-weight: 400;\">外資{f5:+,}｜買{tdays}天</span>"
         else:
             trust_str = "—"
 
@@ -1823,6 +2075,64 @@ def render_html_report(
     """
 
     cards = regime["macro_cards"]
+    rebal_section = ""
+    if rebalance_plan and rebalance_plan.get("has_holdings"):
+        rb_rows_html = ""
+        for rr in rebalance_plan["rows"]:
+            pnl_v = rr["淨損益(元)"]
+            ret_v = rr["報酬率(%)"]
+            if isinstance(pnl_v, (int, float)) and isinstance(ret_v, (int, float)):
+                p_col = "#dc2626" if pnl_v > 0 else ("#16a34a" if pnl_v < 0 else "#475569")
+                pnl_cell = f"<span style='color:{p_col};font-weight:700;'>{pnl_v:+,} 元<br><span style='font-size:10px;'>{ret_v:+.2f}%</span></span>"
+            else:
+                pnl_cell = "—"
+            rb_rows_html += f"""
+            <tr style="background-color:{rr['_bg']}; border-bottom:1px solid #e2e8f0;">
+              <td style="padding:8px 6px; text-align:center; font-weight:700;">{rr['類型']}</td>
+              <td style="padding:8px 6px; font-weight:700;">{rr['代號']} {rr['名稱']}</td>
+              <td style="padding:8px 6px; text-align:right;">{rr['現有股數']:,} 股</td>
+              <td style="padding:8px 6px; text-align:right;">{rr['買進均價']}</td>
+              <td style="padding:8px 6px; text-align:right; font-weight:700;">{rr['最新收盤']}</td>
+              <td style="padding:8px 6px; text-align:right;">{pnl_cell}</td>
+              <td style="padding:8px 6px; text-align:right; font-weight:700;">{rr['目標股數']:,} 股</td>
+              <td style="padding:8px 6px; font-weight:700; color:{rr['_color']};">{rr['建議操作']}</td>
+            </tr>
+            """
+        tot_p = rebalance_plan["total_pnl"]
+        tot_r = rebalance_plan["total_ret_pct"]
+        tot_col = "#dc2626" if tot_p > 0 else ("#16a34a" if tot_p < 0 else "#334155")
+        rebal_section = f"""
+    <!-- 我的長線持股再平衡操作清單 -->
+    <div style="padding: 18px 26px; background-color: #f8fafc; border-top: 1px solid #e2e8f0; overflow-x: auto;">
+      <div style="font-size: 14px; font-weight: 700; color: #0f172a; margin-bottom: 8px;">
+        📋 我的長線持股現況與再平衡操作清單（來自 <code>{LONG_TERM_HOLDINGS_FILE}</code>｜投入 {rebalance_plan['total_cost']:,} 元 → 淨值 {rebalance_plan['total_value']:,} 元｜淨損益 <span style="color:{tot_col};">{tot_p:+,} 元 / {tot_r:+.2f}%</span>）
+      </div>
+      <table style="width: 100%; border-collapse: collapse; min-width: 820px; font-size: 12px; background: #ffffff;">
+        <thead>
+          <tr style="background-color: #e2e8f0; color: #1e293b;">
+            <th style="padding: 8px 6px; text-align: center;">類型</th>
+            <th style="padding: 8px 6px; text-align: left;">代號／名稱</th>
+            <th style="padding: 8px 6px; text-align: right;">現有持股</th>
+            <th style="padding: 8px 6px; text-align: right;">買進均價</th>
+            <th style="padding: 8px 6px; text-align: right;">最新收盤</th>
+            <th style="padding: 8px 6px; text-align: right;">淨未實現損益</th>
+            <th style="padding: 8px 6px; text-align: right;">本期目標</th>
+            <th style="padding: 8px 6px; text-align: left;">建議再平衡動作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rb_rows_html}
+        </tbody>
+      </table>
+    </div>
+"""
+    else:
+        rebal_section = f"""
+    <div style="padding: 12px 26px; background-color: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 12px; color: #475569;">
+      📋 <strong>長線持股再平衡模組已就緒：</strong>目前 <code>{LONG_TERM_HOLDINGS_FILE}</code> 尚無持股紀錄；日後買進 0050 或衛星龍頭後填入該檔，每週報將自動計算淨損益、20% 災難底線與精準加減碼股數。
+    </div>
+"""
+
     ai_section = ""
     if ai_brief_html:
         ai_section = f"""
@@ -1892,7 +2202,7 @@ def render_html_report(
             <th style="padding: 10px 6px; text-align: right;">20%災難底線</th>
             <th style="padding: 10px 6px; text-align: right;">營收成長</th>
             <th style="padding: 10px 6px; text-align: right;">60/120日動能</th>
-            <th style="padding: 10px 6px; text-align: right;">投信{market_info['chip_days_count']}日累計</th>
+            <th style="padding: 10px 6px; text-align: right;">投信／外資{market_info['chip_days_count']}日</th>
             <th style="padding: 10px 6px; text-align: right;">品質／融資</th>
             <th style="padding: 10px 6px; text-align: right;">評分</th>
             <th style="padding: 10px 6px; text-align: right;">建議股數</th>
@@ -1907,7 +2217,7 @@ def render_html_report(
         • 衛星選股狀態：{sat_filter_note}
       </div>
     </div>
-{ai_section}
+{rebal_section}{ai_section}
     <!-- 輔助總經儀表板（僅供參考，不干擾 0050 主開關） -->
     <div style="padding: 16px 26px 20px 26px; background-color: #f8fafc; border-top: 1px solid #e2e8f0;">
       <div style="font-size: 13px; font-weight: 700; color: #334155; margin-bottom: 10px;">
@@ -1966,14 +2276,17 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
 
     market_info = load_market_data()
     regime = evaluate_market_regime(market_info)
-    prev_sat_codes, prev_snap_dt = load_previous_satellite_holdings(HISTORY_DIR)
+    real_holdings = load_long_term_holdings(LONG_TERM_HOLDINGS_FILE)
+    prev_sat_codes, prev_snap_dt = load_previous_satellite_holdings(HISTORY_DIR, real_holdings=real_holdings)
     sat_picks, sat_filter_note = select_satellite_stocks(
         market_info["all_stocks"],
         regime,
         market_info["chip_days_count"],
         prev_sat_codes=prev_sat_codes,
     )
-    display_df, stats = build_portfolio_table(regime, sat_picks)
+    exdiv_map = fetch_upcoming_exdiv_30d(days_ahead=30)
+    display_df, stats = build_portfolio_table(regime, sat_picks, exdiv_map=exdiv_map)
+    rebalance_plan = build_rebalance_action_plan(real_holdings, display_df, market_info, regime)
 
     print("\n5/5 === v4.3 架構 1（50% 0050 擇時 + 50% 真市值 TrendR² 龍頭 + 換股緩衝 Top 8）最終配置清單 ===")
     print(f"主開關狀態：{regime['switch_title']}")
@@ -1997,6 +2310,7 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
         sat_filter_note=sat_filter_note,
         stats=stats,
         ai_brief_html=ai_brief_html,
+        rebalance_plan=rebalance_plan,
     )
     html_path.write_text(html_content, encoding="utf-8")
 
@@ -2029,6 +2343,14 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
         "ref_notes": regime["ref_notes"],
         "sat_filter_note": sat_filter_note,
         "stats": stats,
+        "rebalance_plan": {
+            "has_holdings": rebalance_plan["has_holdings"],
+            "total_cost": rebalance_plan["total_cost"],
+            "total_value": rebalance_plan["total_value"],
+            "total_pnl": rebalance_plan["total_pnl"],
+            "total_ret_pct": rebalance_plan["total_ret_pct"],
+            "rows": [{k: v for k, v in rr.items() if not k.startswith("_")} for rr in rebalance_plan["rows"]],
+        },
         "portfolio": display_df.to_dict(orient="records"),
     }
     json_path.write_text(json.dumps(summary_payload, ensure_ascii=False, indent=2), encoding="utf-8")
