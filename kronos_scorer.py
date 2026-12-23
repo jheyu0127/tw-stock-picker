@@ -167,13 +167,27 @@ def score_short_term_candidates(
             pred_max_up = (max_h / last_c - 1.0) * 100.0
             badge, color = _format_badge(pred_ret)
 
-            # 依 4 年台股無前視回測結果給予排序加分（不硬性否決 B 類動能突破，保留完整 5 檔名額）
+            # 依 4 年台股無前視回測結果給予排序加減分與動態倉位倍率：
+            #   >= +1%：PF 2.06 / 純樣本外 PF 3.11 → 重點加分 +16、預算 1.25x（25,000 元）
+            #   >  0% ：PF 1.88 / 純樣本外 PF 3.00 → 看漲加分 +10、預算 1.00x（20,000 元）
+            #   -5%~0%：中性 → 0 分、預算 1.00x（20,000 元）
+            #   < -5% ：短線明顯乖離偏保守 → 溫和扣分 -8、降為半倉試單 0.50x（10,000 元）
             if pred_ret >= 1.0:
                 bonus = 16.0
+                budget_mult = 1.25
+                tier_label = "重點 1.25x"
             elif pred_ret > 0.0:
                 bonus = 10.0
-            else:
+                budget_mult = 1.00
+                tier_label = "標準 1.0x"
+            elif pred_ret >= -5.0:
                 bonus = 0.0
+                budget_mult = 1.00
+                tier_label = "標準 1.0x"
+            else:
+                bonus = -8.0
+                budget_mult = 0.50
+                tier_label = "半倉試單 0.5x"
 
             out[code] = {
                 "pred_ret_7d": round(pred_ret, 2),
@@ -182,6 +196,8 @@ def score_short_term_candidates(
                 "badge": badge,
                 "color": color,
                 "bonus": bonus,
+                "budget_mult": budget_mult,
+                "tier_label": tier_label,
             }
 
         elapsed = time.time() - t0

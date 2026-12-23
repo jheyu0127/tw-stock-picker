@@ -45,6 +45,60 @@ US_TECH_SHOCK_PCT = -2.5         # 費半或台積電 ADR 單日跌幅達 -2.5% 
 NIGHT_GAP_WARN_PCT = 1.5         # 台指期夜盤大漲 >= +1.5% 提醒開盤防跳空追高
 
 
+def _parse_roc_yyyymmdd(raw: str) -> str | None:
+    """將民國 7 碼日期（如 '1160107'）轉為西元 'YYYY-MM-DD'"""
+    s = re.sub(r"\D", "", str(raw or "").strip())
+    if len(s) not in (6, 7):
+        return None
+    try:
+        y = int(s[:-4]) + 1911
+        m = int(s[-4:-2])
+        d = int(s[-2:])
+        return datetime.date(y, m, d).strftime("%Y-%m-%d")
+    except Exception:
+        return None
+
+
+def fetch_upcoming_exdiv_map(start_date: datetime.date, end_date_str: str) -> dict[str, str]:
+    """抓取 TWSE（TWT48U_ALL）與 TPEx（tpex_exright_prepost）未來 7 交易日內除權息預告"""
+    start_str = start_date.strftime("%Y-%m-%d")
+    exdiv_map: dict[str, str] = {}
+
+    # 1. 上市 TWSE 除權息預告表
+    try:
+        rows_l = picker.fetch_json("https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL", retries=2, delay=2)
+        for r in rows_l:
+            code = str(r.get("Code", "")).strip()
+            ex_dt = _parse_roc_yyyymmdd(r.get("Date", ""))
+            if not (code and ex_dt and start_str <= ex_dt <= end_date_str):
+                continue
+            kind = str(r.get("Exdividend", "除權息")).strip() or "除權息"
+            if kind in ("息", "權", "權息"):
+                kind = f"除{kind}"
+            cash = pd.to_numeric(str(r.get("CashDividend", "")).replace(",", ""), errors="coerce")
+            cash_txt = f"({float(cash):.2f}元)" if (pd.notna(cash) and float(cash) > 0) else ""
+            exdiv_map[code] = f"📅 {ex_dt} {kind}{cash_txt}"
+    except Exception as e:
+        print(f"警告：TWSE 除權息預告表讀取失敗 -> {e}")
+
+    # 2. 上櫃 TPEx 除權息預告表
+    try:
+        rows_o = picker.fetch_json("https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost", retries=2, delay=2)
+        for r in rows_o:
+            code = str(r.get("SecuritiesCompanyCode", "")).strip()
+            ex_dt = _parse_roc_yyyymmdd(r.get("ExRrightsExDividendDate", ""))
+            if not (code and ex_dt and start_str <= ex_dt <= end_date_str):
+                continue
+            kind = str(r.get("ExRrightsExDividend", "除權息")).strip() or "除權息"
+            cash = pd.to_numeric(str(r.get("CashDividend", "")).replace(",", ""), errors="coerce")
+            cash_txt = f"({float(cash):.2f}元)" if (pd.notna(cash) and float(cash) > 0) else ""
+            exdiv_map[code] = f"📅 {ex_dt} {kind}{cash_txt}"
+    except Exception as e:
+        print(f"警告：TPEx 除權息預告表讀取失敗 -> {e}")
+
+    return exdiv_map
+
+
 def compute_night_buy_shift(overnight: dict) -> tuple[float, str]:
     """依台指期夜盤漲跌幅動態微調隔日可買進區間基準，貼近 09:00 真實開盤價"""
     tx_n = overnight.get("tx", {}).get("night")
@@ -467,6 +521,8 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
                     "建議零股股數": shares,
                     "預估投入(元)": est_amt,
                     "最大風險(元)": max_risk_twd,
+                    "倉位層級": "觀察 (0%)" if watch_only else "標準 1.0x",
+                    "_anchor_px": anchor_px,
                     "_score": score,
                 }
             )
@@ -475,14 +531,21 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     final_picks = []
     skipped_corr = 0
     kronos_status = "未啟用"
-    if signals:
-        print(f"5/5 初篩出 {len(signals)} 檔候選訊號（已排除土洋對作 {skipped_foreign_dump} 檔），正在執行 Kronos-mini 7 日 AI 推論、相關性去重、融資與新聞檢核...")
-        # 對初篩前 20 檔執行輕量 Kronos-mini 7 日推論，讓 AI 看漲共振標的優先排進 Top 5
-        top_for_kronos = signals[:20]
-        kronos_input = {s["代號"]: cand_ohlcv_map[s["代號"]] for s in top_for_kronos if s["代號"] in cand_ohlcv_map}
-        kronos_map, kronos_status = kronos_mod.score_short_term_candidates(kronos_input, lookback=120, pred_len=HOLD_TRADING_DAYS, sample_count=5)
+    today_tw = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)).date()
+    # 精準使用台灣證交所 2026～2027 官方休市日計算 7 個交易日後到期日
+    deadline_str = twcal.add_tw_trading_days(today_tw, HOLD_TRADING_DAYS)
 
-        for s in signals:
+    if signals:
+        print(f"5/5 初篩出 {len(signals)} 檔候選訊號（已排除土洋對作 {skipped_foreign_dump} 檔），正在執行 Kronos-mini 7 日 AI 推論、融資過熱檢核、除權息預告與新聞比對...")
+        # 對初篩前 20 檔執行輕量 Kronos-mini 7 日推論與 FinMind 融資檢核，並抓 7 日內除權息預告
+        top_for_eval = signals[:20]
+        kronos_input = {s["代號"]: cand_ohlcv_map[s["代號"]] for s in top_for_eval if s["代號"] in cand_ohlcv_map}
+        kronos_map, kronos_status = kronos_mod.score_short_term_candidates(kronos_input, lookback=120, pred_len=HOLD_TRADING_DAYS, sample_count=5)
+        fm_df = picker.audit_candidates_with_finmind([s["代號"] for s in top_for_eval])
+        fm_map = fm_df.set_index("Code").to_dict(orient="index") if not fm_df.empty else {}
+        exdiv_map = fetch_upcoming_exdiv_map(today_tw, deadline_str)
+
+        for s in top_for_eval:
             km = kronos_map.get(s["代號"])
             if km:
                 s["_score"] += float(km["bonus"])
@@ -490,26 +553,45 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
                 s["Kronos AI判讀"] = km["badge"]
                 s["_kronos_color"] = km["color"]
                 s["_kronos_max_up"] = km["pred_max_up_7d"]
+                bmult = float(km.get("budget_mult", 1.0))
+                tlabel = str(km.get("tier_label", "標準 1.0x"))
             else:
                 s["Kronos 7日預測(%)"] = "—"
                 s["Kronos AI判讀"] = "—"
                 s["_kronos_color"] = "#64748b"
                 s["_kronos_max_up"] = None
+                bmult = 1.0
+                tlabel = "標準 1.0x"
 
-        signals.sort(key=lambda x: x["_score"], reverse=True)
-        top_cands = signals[: max(12, active_max_n * 3)]
-        fm_df = picker.audit_candidates_with_finmind([s["代號"] for s in top_cands])
-        fm_map = fm_df.set_index("Code").to_dict(orient="index") if not fm_df.empty else {}
+            # 依 Kronos AI 共振強度動態分級零股預算（重點 1.25x / 標準 1.0x / 保守半倉 0.5x）
+            tiered_budget = int(round(active_budget * bmult)) if active_budget > 0 else 0
+            anc_px = float(s["_anchor_px"])
+            sh_adj = int(tiered_budget // anc_px) if tiered_budget > 0 else 0
+            amt_adj = int(round(sh_adj * anc_px))
+            s["建議零股股數"] = sh_adj
+            s["預估投入(元)"] = amt_adj
+            s["最大風險(元)"] = int(round(amt_adj * (CLOSE_SL_PCT + 0.0076))) if amt_adj > 0 else 0
+            s["倉位層級"] = f"觀察 ({tlabel})" if watch_only else tlabel
 
-        today_tw = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)).date()
-        # 精準使用台灣證交所 2026～2027 官方休市日計算 7 個交易日後到期日
-        deadline_str = twcal.add_tw_trading_days(today_tw, HOLD_TRADING_DAYS)
-
-        for s in top_cands:
-            if len(final_picks) >= active_max_n:
-                break
+            # 10 日融資過熱警示（> +30% 標示 🔥融資過熱 並溫和扣分 -6，避免散戶過度擁擠）
             fm = fm_map.get(s["代號"], {})
             mg_chg = fm.get("MarginChg10DPct", np.nan)
+            s["_mg_chg"] = float(mg_chg) if pd.notna(mg_chg) else np.nan
+            if pd.notna(mg_chg) and float(mg_chg) > 30.0:
+                s["_score"] -= 6.0
+                s["融資警示"] = "🔥融資過熱"
+            else:
+                s["融資警示"] = "正常"
+
+            # 未來 7 個交易日內除權息預告
+            s["7日除權息預告"] = exdiv_map.get(s["代號"], "無")
+
+        top_for_eval.sort(key=lambda x: x["_score"], reverse=True)
+
+        for s in top_for_eval:
+            if len(final_picks) >= active_max_n:
+                break
+            mg_chg = s.get("_mg_chg", np.nan)
             if s["投信5日(張)"] <= 0 and pd.notna(mg_chg) and float(mg_chg) > 25.0:
                 continue
 
@@ -536,6 +618,8 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
             rel_news = filter_relevant_news(s["代號"], s["名稱"], raw_news)
             s["近7日新聞"] = "；".join([f"({n['date']}) {n['title']}" for n in rel_news]) if rel_news else "近 7 日無顯著焦點新聞"
             s.pop("_score", None)
+            s.pop("_anchor_px", None)
+            s.pop("_mg_chg", None)
             final_picks.append(s)
 
     csv_records = [{k: v for k, v in item.items() if not k.startswith("_")} for item in final_picks]
@@ -589,7 +673,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     else:
         print(
             picks_df[
-                ["訊號類型", "代號", "名稱", "前日收盤", "可買進區間", "停利點", "收盤硬停損(-7%)", "時間停損日", "Kronos 7日預測(%)", "Kronos AI判讀", "投信5日(張)", "外資5日(張)"]
+                ["訊號類型", "代號", "名稱", "前日收盤", "可買進區間", "停利點", "收盤硬停損(-7%)", "Kronos 7日預測(%)", "倉位層級", "融資警示", "7日除權息預告"]
             ].to_string(index=False)
         )
 
@@ -617,7 +701,14 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
             r = raw_item
             bg = "#fffbeb" if watch_only else ("#ffffff" if idx % 2 == 0 else "#f8fafc")
             notice_tag = f'<br><span style="color:#b91c1c;font-size:10px;font-weight:700;">{r["注意股"]}</span>' if r["注意股"] != "正常" else ""
-            shares_txt = "0 (觀察)" if watch_only else f"{int(r['建議零股股數']):,} 股<br><span style='font-size:10px;color:#64748b;'>約 {int(r['預估投入(元)']):,} 元</span>"
+            exdiv_tag = f'<br><span style="color:#7c3aed;font-size:10px;font-weight:700;">{r["7日除權息預告"]}</span>' if r.get("7日除權息預告", "無") != "無" else ""
+            margin_tag = f'<br><span style="color:#dc2626;font-size:10px;font-weight:700;">🔥融資過熱({r["10日融資(%)"]}%)</span>' if r.get("融資警示") == "🔥融資過熱" else f'<br><span style="font-size:10px;color:#64748b;">外資{int(r["外資5日(張)"]):+,}｜融資{r["10日融資(%)"]}%</span>'
+            if r.get("融資警示") == "🔥融資過熱":
+                chip_sub = f'<br><span style="font-size:10px;color:#64748b;">外資{int(r["外資5日(張)"]):+,}</span>{margin_tag}'
+            else:
+                chip_sub = margin_tag
+            tier_txt = r.get("倉位層級", "標準 1.0x")
+            shares_txt = f"0 (觀察)<br><span style='font-size:10px;color:#64748b;'>{tier_txt}</span>" if watch_only else f"{int(r['建議零股股數']):,} 股<br><span style='font-size:10px;color:#64748b;'>約 {int(r['預估投入(元)']):,} 元｜{tier_txt}</span>"
             k_val = r.get("Kronos 7日預測(%)", "—")
             k_badge = r.get("Kronos AI判讀", "—")
             k_col = r.get("_kronos_color", "#64748b")
@@ -626,14 +717,14 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
                 f"""
                 <tr style="background-color:{bg}; border-bottom:1px solid #e2e8f0;">
                   <td style="padding:10px 6px; font-weight:700; color:#0f172a;">{r['訊號類型']}</td>
-                  <td style="padding:10px 6px; font-weight:700; color:#0f172a;">{r['代號']} {r['名稱']}<br><span style="font-size:10px;color:#64748b;">{r['市場']}｜市值{r['總市值(億)']}億</span>{notice_tag}</td>
+                  <td style="padding:10px 6px; font-weight:700; color:#0f172a;">{r['代號']} {r['名稱']}<br><span style="font-size:10px;color:#64748b;">{r['市場']}｜市值{r['總市值(億)']}億</span>{notice_tag}{exdiv_tag}</td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700;">{r['前日收盤']:.2f}<br><span style="font-size:10px;color:#dc2626;">{r['當日漲跌(%)']:+.2f}%</span></td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700; color:#b45309;">{r['可買進區間']}<br><span style="font-size:10px;color:#64748b;">{r['買價基準']}｜&gt;{r['跳空放棄價']}不追</span></td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700; color:#be123c;">{r['停利點']}<br><span style="font-size:10px;color:#64748b;">+{r['停利幅度(%)']:.1f}%</span></td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700; color:#16a34a;">{r['收盤硬停損(-7%)']}</td>
                   <td style="padding:10px 6px; text-align:center; color:#334155;">{r['時間停損日']}</td>
                   <td style="padding:10px 6px; text-align:center;">{k_txt}</td>
-                  <td style="padding:10px 6px; text-align:right; color:#334155;">投信{int(r['投信5日(張)']):+,}<br><span style="font-size:10px;color:#64748b;">外資{int(r['外資5日(張)']):+,}｜融資{r['10日融資(%)']}%</span></td>
+                  <td style="padding:10px 6px; text-align:right; color:#334155;">投信{int(r['投信5日(張)']):+,}{chip_sub}</td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700;">{shares_txt}</td>
                   <td style="padding:10px 6px; font-size:11px; color:#334155; max-width:250px;"><strong>觸發：</strong>{r['觸發原因']}<br><strong>新聞：</strong>{r['近7日新聞']}</td>
                 </tr>

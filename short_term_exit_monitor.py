@@ -35,6 +35,8 @@ HISTORY_SHORT_DIR = BASE_DIR / "history_short"
 
 DEFAULT_SL_PCT = 0.07
 DEFAULT_TP_PCT = 0.08
+BREAKEVEN_ARM_PCT = 0.05         # 持有期間最高價曾漲逾 +5% 啟動獲利保本警戒
+BREAKEVEN_EXIT_PCT = 0.01        # 啟動保本後若收盤回落至成本 +1% 內則觸發保本鎖利警報
 MAX_HOLD_DAYS = 7
 FEE_DISCOUNT = 0.55
 BUY_FEE = 0.001425 * FEE_DISCOUNT
@@ -68,8 +70,53 @@ def fetch_latest_official_closes() -> dict[str, tuple[float, str]]:
     return prices
 
 
-def monitor_active_holdings(holdings_path: Path, official_prices: dict[str, tuple[float, str]], today_tw: datetime.date) -> tuple[list[dict], bool]:
-    """檢查 short_term_holdings.csv 內每一檔真實持股是否觸及停損、停利或 7 日時間停損"""
+def fetch_peak_highs_since_entry(
+    holdings_df: pd.DataFrame,
+    official_prices: dict[str, tuple[float, str]],
+) -> dict[str, float]:
+    """取得每檔持股自進場日以來之最高價（用於判斷是否曾漲逾 +5% 啟動獲利保本警戒）"""
+    tickers_needed: dict[str, str] = {}
+    for _, r in holdings_df.iterrows():
+        code = str(r.get("代號", "")).strip()
+        if not code or code.lower() == "nan":
+            continue
+        mkt = str(r.get("市場", "")).strip()
+        if (not mkt or mkt.lower() == "nan") and code in official_prices:
+            mkt = official_prices[code][1]
+        tk = f"{code}.TWO" if mkt == "上櫃" else f"{code}.TW"
+        tickers_needed[code] = tk
+
+    if not tickers_needed:
+        return {}
+
+    ohlcv_map = picker.fetch_ohlcv_batch(sorted(set(tickers_needed.values())), period="1mo", max_workers=4)
+    peaks: dict[str, float] = {}
+    for _, r in holdings_df.iterrows():
+        code = str(r.get("代號", "")).strip()
+        entry_str = str(r.get("進場日", "")).strip()
+        tk = tickers_needed.get(code)
+        df_px = ohlcv_map.get(tk) if tk else None
+        if df_px is None or df_px.empty:
+            continue
+        try:
+            entry_ts = pd.to_datetime(entry_str)
+            sub = df_px[df_px.index >= entry_ts]
+            if not sub.empty:
+                hi = float(sub["High"].max())
+                if np.isfinite(hi) and hi > 0:
+                    peaks[code] = hi
+        except Exception:
+            continue
+    return peaks
+
+
+def monitor_active_holdings(
+    holdings_path: Path,
+    official_prices: dict[str, tuple[float, str]],
+    today_tw: datetime.date,
+    peak_highs_override: dict[str, float] | None = None,
+) -> tuple[list[dict], bool]:
+    """檢查 short_term_holdings.csv 內每一檔真實持股是否觸及停損、停利、獲利保本或 7 日時間停損"""
     if not holdings_path.exists():
         return [], False
 
@@ -81,6 +128,12 @@ def monitor_active_holdings(holdings_path: Path, official_prices: dict[str, tupl
 
     if df.empty:
         return [], False
+
+    peak_highs = (
+        peak_highs_override
+        if peak_highs_override is not None
+        else fetch_peak_highs_since_entry(df, official_prices)
+    )
 
     records: list[dict] = []
     has_urgent = False
@@ -157,11 +210,16 @@ def monitor_active_holdings(holdings_path: Path, official_prices: dict[str, tupl
             )
             continue
 
-        # 估算扣除賣出稅費後的淨未實現損益
+        # 估算扣除賣出稅費後的淨未實現損益與持有期間最高漲幅（供獲利保本檢核）
         cost_total = shares * cost_px * (1.0 + BUY_FEE)
         net_val = shares * curr_px * (1.0 - SELL_FEE - STOCK_TAX)
         pnl_twd = int(round(net_val - cost_total))
         ret_pct = round((net_val / cost_total - 1.0) * 100.0, 2)
+
+        peak_hi = max(float(peak_highs.get(code, 0.0)), curr_px)
+        peak_ret_pct = (peak_hi / cost_px - 1.0) * 100.0
+        breakeven_px = picker.round_tw_tick(cost_px * (1.0 + BREAKEVEN_EXIT_PCT))
+        breakeven_armed = peak_hi >= cost_px * (1.0 + BREAKEVEN_ARM_PCT)
 
         urgent = False
         if curr_px <= sl_px:
@@ -176,10 +234,15 @@ def monitor_active_holdings(holdings_path: Path, official_prices: dict[str, tupl
             status = "⏰ 滿7日時間停損"
             action = f"已持有 {held_days} 個交易日（到期日 {deadline_str}），依短線紀律結清換資金！"
             urgent = True
+        elif breakeven_armed and curr_px <= breakeven_px:
+            status = "🛡️ 獲利回吐保本警報"
+            action = f"期間高點曾達 {peak_hi:.2f}（+{peak_ret_pct:.1f}%），今日收盤回落至 {curr_px:.2f} ≤ 保本線 {breakeven_px:.2f}，建議鎖利保本避免大賺變小賠！"
+            urgent = True
         else:
             remain = max(0, MAX_HOLD_DAYS - held_days)
             status = "✅ 續抱觀察"
-            action = f"尚餘約 {remain} 個交易日；距停利 {(tp_px / curr_px - 1) * 100:+.1f}%、距停損 {(sl_px / curr_px - 1) * 100:+.1f}%"
+            be_note = f"｜🛡️已啟動保本線 {breakeven_px:.2f}（期間高點 +{peak_ret_pct:.1f}%）" if breakeven_armed else ""
+            action = f"尚餘約 {remain} 個交易日；距停利 {(tp_px / curr_px - 1) * 100:+.1f}%、距停損 {(sl_px / curr_px - 1) * 100:+.1f}%{be_note}"
 
         if urgent:
             has_urgent = True
