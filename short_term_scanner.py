@@ -26,6 +26,7 @@ import pandas as pd
 
 import ai_stock_agent as agent_mod
 import free_tw_all_picker as picker
+import tw_calendar as twcal
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -34,7 +35,8 @@ MAX_PICKS = 5                    # 最多精選 5 檔短線標的（較原 3 檔
 POOL_SIZE = 200                  # 真總市值前 200 大高流動性龍頭
 MIN_AVG_VAL_20 = 150_000_000     # 20 日均成交額 >= 1.5 億元（確保零股盤中好成交）
 CLOSE_SL_PCT = 0.07              # 收盤跌破 -7% 硬停損
-HOLD_TRADING_DAYS = 7            # 滿 7 個交易日強制結清時間停損
+HOLD_TRADING_DAYS = 7            # 滿 7 個交易日強制結清時間停損（精準排除台灣國定休市日）
+MAX_SHORT_CORR = 0.70            # 短線族群分散：60 日日報酬相關係數上限 0.70
 
 # 隔夜盤前風控門檻
 NIGHT_TX_SHOCK_PCT = -1.5        # 台指期夜盤跌幅達 -1.5% 觸發隔夜警戒
@@ -42,15 +44,21 @@ US_TECH_SHOCK_PCT = -2.5         # 費半或台積電 ADR 單日跌幅達 -2.5% 
 NIGHT_GAP_WARN_PCT = 1.5         # 台指期夜盤大漲 >= +1.5% 提醒開盤防跳空追高
 
 
-def add_trading_days(start_date: datetime.date, n_days: int) -> str:
-    """估算 n 個台股交易日後之目標結算日（略過週六日）"""
-    cur = start_date
-    added = 0
-    while added < n_days:
-        cur += datetime.timedelta(days=1)
-        if cur.weekday() < 5:
-            added += 1
-    return cur.strftime("%Y-%m-%d")
+def compute_night_buy_shift(overnight: dict) -> tuple[float, str]:
+    """依台指期夜盤漲跌幅動態微調隔日可買進區間基準，貼近 09:00 真實開盤價"""
+    tx_n = overnight.get("tx", {}).get("night")
+    if not tx_n:
+        return 0.0, "無夜盤校正"
+    npct = float(tx_n.get("pct", 0.0))
+    if npct <= -0.3:
+        # 夜盤偏弱：買進區間向下微幅平移（0.5 倍夜盤跌幅，最多下修 -1.2%）
+        shift = max(-0.012, (npct / 100.0) * 0.50)
+        return shift, f"夜盤校正 {shift * 100:+.2f}%"
+    if npct >= 0.5:
+        # 夜盤偏強：買進區間小幅上移（0.3 倍夜盤漲幅，最多 +0.8%，仍嚴守不追高）
+        shift = min(0.008, (npct / 100.0) * 0.30)
+        return shift, f"夜盤校正 {shift * 100:+.2f}%"
+    return 0.0, "夜盤持平"
 
 
 def filter_relevant_news(code: str, name: str, raw_news: list[dict]) -> list[dict]:
@@ -301,11 +309,15 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     else:
         pool = pool.sort_values("TradeValue", ascending=False).head(POOL_SIZE)
 
-    print(f"4/5 正在高速掃描真市值前 {len(pool)} 大龍頭股之 B（帶量突破）／C（10日線紅K反轉）／T（投信剛啟動）訊號...")
+    print(f"4/5 正在高速掃描真市值前 {len(pool)} 大龍頭股之 B／C／T／D 訊號（含外資土洋對作過濾與相關性去重）...")
     ticker_map = {r["Code"]: f"{r['Code']}{r['Suffix']}" for _, r in pool.iterrows()}
     ohlcv_map = picker.fetch_ohlcv_batch(list(ticker_map.values()), period="6mo", max_workers=8)
 
+    night_shift, night_shift_label = compute_night_buy_shift(overnight)
+    returns_map: dict[str, pd.Series] = {}
     signals = []
+    skipped_foreign_dump = 0
+
     for _, r in pool.iterrows():
         code = r["Code"]
         tk = ticker_map[code]
@@ -351,12 +363,19 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
 
         trust_1d = float(r["TrustNet"]) / 1000.0
         trust_5d = float(r["TrustNet5D"]) / 1000.0
+        foreign_5d = float(r.get("ForeignNet5D", 0.0)) / 1000.0
         trust_days = int(r["TrustBuyDays5D"])
         trust_val_ratio = (float(r["TrustNet5D"]) * px) / (avg_val_20 * 5.0 + 1.0)
+
+        # 土洋對作防雷：若外資 5 日大倒貨（< -1,000 張且賣超張數逾投信買超 2 倍），排除土洋互打股
+        if foreign_5d < -1000.0 and abs(foreign_5d) > max(1000.0, trust_5d * 2.0):
+            skipped_foreign_dump += 1
+            continue
 
         matched_type = None
         matched_reason = ""
         score = 0.0
+        foreign_bonus = 6.0 if foreign_5d > 0 else 0.0
 
         if (
             px > ma20 > ma60
@@ -368,7 +387,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
         ):
             matched_type = "🚀 B｜帶量創20日高"
             matched_reason = f"量能 {vol_ratio:.1f} 倍突破 20 日高（{high20_prev:.1f}），60日動能 {mom60*100:+.1f}%"
-            score = 100.0 + mom60 * 50.0 + vol_ratio * 5.0 + (10.0 if trust_5d > 0 else 0.0)
+            score = 100.0 + mom60 * 50.0 + vol_ratio * 5.0 + (10.0 if trust_5d > 0 else 0.0) + foreign_bonus
         elif (
             px > ma20 > ma60
             and mom60 > 0.20
@@ -379,7 +398,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
         ):
             matched_type = "🎯 C｜回測10日線轉紅"
             matched_reason = f"前日回測 10MA（{ma10_prev:.1f}）後今日收紅 {ret1*100:+.1f}%，60日動能 {mom60*100:+.1f}%"
-            score = 95.0 + mom60 * 50.0 + (12.0 if trust_5d > 0 else 0.0)
+            score = 95.0 + mom60 * 50.0 + (12.0 if trust_5d > 0 else 0.0) + foreign_bonus
         elif (
             px > ma5 > ma20 > ma60
             and trust_days >= 2
@@ -391,7 +410,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
         ):
             matched_type = "🏦 T｜投信剛啟動"
             matched_reason = f"投信連買 {trust_days} 天累計 +{int(round(trust_5d)):,} 張（最近一日 +{int(round(trust_1d)):,}），乖離僅 {bias60*100:+.1f}%"
-            score = 88.0 + trust_val_ratio * 300.0 + mom60 * 30.0
+            score = 88.0 + trust_val_ratio * 300.0 + mom60 * 30.0 + foreign_bonus
         elif (
             px > ma20 > ma60
             and trust_5d > 0
@@ -399,26 +418,27 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
             and -0.025 <= ret1 <= 0.065
             and bias60 <= 0.25
         ):
-            # 遞補高品質多頭順勢龍頭（容許當日小幅健康休息，方便隔日低接），確保最多可提供 5 檔
             matched_type = "📈 D｜投信多頭順勢"
             matched_reason = f"站穩月季線且投信 5 日買超 +{int(round(trust_5d)):,} 張（買 {trust_days} 天），近月動能 {mom20*100:+.1f}%"
-            score = 72.0 + trust_val_ratio * 220.0 + mom20 * 40.0 + mom60 * 20.0
+            score = 72.0 + trust_val_ratio * 220.0 + mom20 * 40.0 + mom60 * 20.0 + foreign_bonus
 
         if matched_type:
-            # 極窄可買進區間（約前日收盤上下 ±0.8%～1.0%，總寬度控制在 ~1.5%～2.0% 內並對齊合法檔位）
-            entry_low = picker.round_tw_tick(max(px * 0.990, px - 0.30 * atr14))
-            entry_high = picker.round_tw_tick(min(px * 1.010, px + 0.30 * atr14))
-            if entry_low >= entry_high:
-                entry_low = picker.round_tw_tick(px * 0.992)
-                entry_high = picker.round_tw_tick(px * 1.008)
-            chase_abort = picker.round_tw_tick(px * 1.030)
-            sl_px = picker.round_tw_tick(px * (1.0 - CLOSE_SL_PCT))
-            # 明確單一目標停利點（對齊台股合法檔位，確保相對於 -7% 停損具正向盈虧比）
-            tp_target = picker.round_tw_tick(max(px * 1.08, px + 2.2 * atr14))
-            tp_pct = round((tp_target / px - 1.0) * 100.0, 1)
+            returns_map[code] = c.pct_change().dropna().tail(60)
 
-            shares = int(active_budget // px) if active_budget > 0 else 0
-            est_amt = int(round(shares * px))
+            # 結合台指期夜盤動態校正買進區間中心，並維持極窄掛單帶（總寬度 ~1.5%～2.0%）
+            anchor_px = px * (1.0 + night_shift)
+            entry_low = picker.round_tw_tick(max(anchor_px * 0.990, anchor_px - 0.30 * atr14))
+            entry_high = picker.round_tw_tick(min(anchor_px * 1.010, anchor_px + 0.30 * atr14, px * 1.018))
+            if entry_low >= entry_high:
+                entry_low = picker.round_tw_tick(anchor_px * 0.992)
+                entry_high = picker.round_tw_tick(anchor_px * 1.008)
+            chase_abort = picker.round_tw_tick(px * 1.030)
+            sl_px = picker.round_tw_tick(anchor_px * (1.0 - CLOSE_SL_PCT))
+            tp_target = picker.round_tw_tick(max(anchor_px * 1.08, anchor_px + 2.2 * atr14))
+            tp_pct = round((tp_target / anchor_px - 1.0) * 100.0, 1)
+
+            shares = int(active_budget // anchor_px) if active_budget > 0 else 0
+            est_amt = int(round(shares * anchor_px))
             max_risk_twd = int(round(est_amt * (CLOSE_SL_PCT + 0.0076))) if est_amt > 0 else 0
 
             signals.append(
@@ -431,11 +451,13 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
                     "前日收盤": round(px, 2),
                     "當日漲跌(%)": round(ret1 * 100.0, 2),
                     "可買進區間": f"{picker.format_tw_price(entry_low)}～{picker.format_tw_price(entry_high)}",
+                    "買價基準": night_shift_label,
                     "跳空放棄價": picker.format_tw_price(chase_abort),
                     "停利點": picker.format_tw_price(tp_target),
                     "停利幅度(%)": tp_pct,
                     "收盤硬停損(-7%)": picker.format_tw_price(sl_px),
                     "投信5日(張)": int(round(trust_5d)),
+                    "外資5日(張)": int(round(foreign_5d)),
                     "投信連買天數": trust_days,
                     "注意股": "⚠️注意股" if bool(r.get("IsNotice", False)) else "正常",
                     "觸發原因": matched_reason,
@@ -448,14 +470,16 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
 
     signals.sort(key=lambda x: x["_score"], reverse=True)
     final_picks = []
+    skipped_corr = 0
     if signals:
-        print(f"5/5 初篩出 {len(signals)} 檔短線訊號，正在檢查融資籌碼與近 7 日相關新聞...")
-        top_cands = signals[: max(6, active_max_n * 2)]
+        print(f"5/5 初篩出 {len(signals)} 檔候選訊號（已排除土洋對作 {skipped_foreign_dump} 檔），正在檢查相關性去重、融資籌碼與近 7 日新聞...")
+        top_cands = signals[: max(12, active_max_n * 3)]
         fm_df = picker.audit_candidates_with_finmind([s["代號"] for s in top_cands])
         fm_map = fm_df.set_index("Code").to_dict(orient="index") if not fm_df.empty else {}
 
         today_tw = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)).date()
-        deadline_str = add_trading_days(today_tw, HOLD_TRADING_DAYS)
+        # 精準使用台灣證交所 2026～2027 官方休市日計算 7 個交易日後到期日
+        deadline_str = twcal.add_tw_trading_days(today_tw, HOLD_TRADING_DAYS)
 
         for s in top_cands:
             if len(final_picks) >= active_max_n:
@@ -464,6 +488,24 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
             mg_chg = fm.get("MarginChg10DPct", np.nan)
             if s["投信5日(張)"] <= 0 and pd.notna(mg_chg) and float(mg_chg) > 25.0:
                 continue
+
+            # 相關係數去重（<= 0.70），避免 5 檔擠在同一族群齊漲齊跌
+            cand_ret = returns_map.get(s["代號"])
+            too_corr = False
+            if cand_ret is not None:
+                for chosen in final_picks:
+                    sel_ret = returns_map.get(chosen["代號"])
+                    if sel_ret is not None:
+                        aligned = pd.concat([cand_ret, sel_ret], axis=1).dropna()
+                        if len(aligned) >= 20:
+                            cv = float(aligned.iloc[:, 0].corr(aligned.iloc[:, 1]))
+                            if np.isfinite(cv) and cv > MAX_SHORT_CORR:
+                                too_corr = True
+                                break
+            if too_corr:
+                skipped_corr += 1
+                continue
+
             s["10日融資(%)"] = round(float(mg_chg), 1) if pd.notna(mg_chg) else "—"
             s["時間停損日"] = deadline_str
             raw_news = agent_mod.fetch_google_news_rss(s["代號"], s["名稱"], limit=6, days=7)
@@ -522,7 +564,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     else:
         print(
             picks_df[
-                ["訊號類型", "代號", "名稱", "前日收盤", "可買進區間", "停利點", "停利幅度(%)", "收盤硬停損(-7%)", "時間停損日", "投信5日(張)", "建議零股股數"]
+                ["訊號類型", "代號", "名稱", "前日收盤", "可買進區間", "停利點", "停利幅度(%)", "收盤硬停損(-7%)", "時間停損日", "投信5日(張)", "外資5日(張)", "建議零股股數"]
             ].to_string(index=False)
         )
 
@@ -556,11 +598,11 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
                   <td style="padding:10px 6px; font-weight:700; color:#0f172a;">{r['訊號類型']}</td>
                   <td style="padding:10px 6px; font-weight:700; color:#0f172a;">{r['代號']} {r['名稱']}<br><span style="font-size:10px;color:#64748b;">{r['市場']}｜市值{r['總市值(億)']}億</span>{notice_tag}</td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700;">{r['前日收盤']:.2f}<br><span style="font-size:10px;color:#dc2626;">{r['當日漲跌(%)']:+.2f}%</span></td>
-                  <td style="padding:10px 6px; text-align:right; font-weight:700; color:#b45309;">{r['可買進區間']}<br><span style="font-size:10px;color:#64748b;">跳空&gt;{r['跳空放棄價']}不追</span></td>
+                  <td style="padding:10px 6px; text-align:right; font-weight:700; color:#b45309;">{r['可買進區間']}<br><span style="font-size:10px;color:#64748b;">{r['買價基準']}｜&gt;{r['跳空放棄價']}不追</span></td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700; color:#be123c;">{r['停利點']}<br><span style="font-size:10px;color:#64748b;">+{r['停利幅度(%)']:.1f}%</span></td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700; color:#16a34a;">{r['收盤硬停損(-7%)']}</td>
                   <td style="padding:10px 6px; text-align:center; color:#334155;">{r['時間停損日']}</td>
-                  <td style="padding:10px 6px; text-align:right; color:#334155;">{int(r['投信5日(張)']):+,} 張<br><span style="font-size:10px;color:#64748b;">買{r['投信連買天數']}天｜融資{r['10日融資(%)']}%</span></td>
+                  <td style="padding:10px 6px; text-align:right; color:#334155;">投信{int(r['投信5日(張)']):+,}<br><span style="font-size:10px;color:#64748b;">外資{int(r['外資5日(張)']):+,}｜融資{r['10日融資(%)']}%</span></td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700;">{shares_txt}</td>
                   <td style="padding:10px 6px; font-size:11px; color:#334155; max-width:260px;"><strong>觸發：</strong>{r['觸發原因']}<br><strong>新聞：</strong>{r['近7日新聞']}</td>
                 </tr>
@@ -639,11 +681,10 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     </div>
 
     <div style="padding:14px 26px; background:#f1f5f9; border-top:1px solid #e2e8f0; font-size:12px; color:#475569; line-height:1.6;">
-      <strong>盤前短線操作鐵律（5 年真實含 0.76% 稅費滑價回測結論）：</strong>
-      1. 隔夜急殺防接刀：台指期夜盤 ≤ -1.5% 或費半／TSM ≤ -2.5% 時自動降級為 0 股觀察。&nbsp;
+      <strong>盤前短線操作鐵律（已排除土洋對作 {skipped_foreign_dump} 檔、相關性去重 {skipped_corr} 檔，到期日已排除台灣國定休市日）：</strong>
+      1. 隔夜急殺防接刀：台指期夜盤 ≤ -1.5% 或費半／TSM ≤ -2.5% 時自動降級為 0 股觀察；夜盤微幅波動自動校正買進區間（{night_shift_label}）。&nbsp;
       2. 絕不追高：開盤跳空超過「跳空放棄價（+3.0%）」一律放棄不追。&nbsp;
-      3. 嚴守收盤 -7% 硬停損與滿 <strong>7 個交易日</strong>時間停損，絕不把短線單抱成長期套牢。&nbsp;
-      4. 資金分帳：建議僅動用總資金 20%～30%，主資金仍依 v4.3 週報紀律運作。
+      3. 嚴守收盤 -7% 硬停損與滿 <strong>7 個真實交易日</strong>時間停損，成交後請將持股填入 <code>short_term_holdings.csv</code> 啟動每日 14:35 自動出場警報。
     </div>
   </div>
 </body>

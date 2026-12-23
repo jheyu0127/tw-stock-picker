@@ -28,6 +28,10 @@ short_term_backtest_chart.png
 short_term_picks.csv
 short_term_summary.json
 short_term_report.html
+short_term_exit_report.html
+short_term_exit_summary.json
+short_term_perf_summary.csv
+short_term_perf_summary.json
 
 # 作業系統與編輯器暫存檔
 .DS_Store

@@ -553,7 +553,7 @@ def fetch_exchange_alerts() -> tuple[set[str], set[str]]:
 
 def fetch_twse_multiday_chips(lookback_days: int = TRUST_LOOKBACK_DAYS) -> tuple[pd.DataFrame, list[str]]:
     """抓取上市（TWSE T86）近 N 個交易日之累計投信與外資買賣超股數，並回傳有效交易日列表（YYYYMMDD）"""
-    empty_df = pd.DataFrame(columns=["Code", "TrustNet", "TrustNet5D", "TrustBuyDays5D", "ForeignNet"])
+    empty_df = pd.DataFrame(columns=["Code", "TrustNet", "TrustNet5D", "TrustBuyDays5D", "ForeignNet", "ForeignNet5D"])
     try:
         latest_raw = fetch_json("https://www.twse.com.tw/rwd/zh/fund/T86?response=json&selectType=ALLBUT0999")
     except Exception as e:
@@ -608,18 +608,20 @@ def fetch_twse_multiday_chips(lookback_days: int = TRUST_LOOKBACK_DAYS) -> tuple
     agg = stacked.groupby("Code", as_index=False).agg(
         TrustNet5D=("TrustNet", "sum"),
         TrustBuyDays5D=("TrustNet", lambda s: int((s > 0).sum())),
+        ForeignNet5D=("ForeignNet", "sum"),
     )
     out = latest_df.merge(agg, on="Code", how="outer")
     out["TrustNet"] = out["TrustNet"].fillna(0.0)
     out["ForeignNet"] = out["ForeignNet"].fillna(0.0)
     out["TrustNet5D"] = out["TrustNet5D"].fillna(0.0)
+    out["ForeignNet5D"] = out["ForeignNet5D"].fillna(0.0)
     out["TrustBuyDays5D"] = out["TrustBuyDays5D"].fillna(0).astype(int)
     return out, valid_dates
 
 
 def fetch_tpex_multiday_chips(valid_dates_ymd: list[str], tpex_base: str) -> pd.DataFrame:
     """抓取上櫃（TPEx）近 N 個交易日累計投信與外資買賣超股數；失敗時降級為 OpenAPI 單日"""
-    empty_df = pd.DataFrame(columns=["Code", "TrustNet", "TrustNet5D", "TrustBuyDays5D", "ForeignNet"])
+    empty_df = pd.DataFrame(columns=["Code", "TrustNet", "TrustNet5D", "TrustBuyDays5D", "ForeignNet", "ForeignNet5D"])
     daily_frames: list[pd.DataFrame] = []
 
     for ymd in valid_dates_ymd:
@@ -654,11 +656,13 @@ def fetch_tpex_multiday_chips(valid_dates_ymd: list[str], tpex_base: str) -> pd.
         agg = stacked.groupby("Code", as_index=False).agg(
             TrustNet5D=("TrustNet", "sum"),
             TrustBuyDays5D=("TrustNet", lambda s: int((s > 0).sum())),
+            ForeignNet5D=("ForeignNet", "sum"),
         )
         out = latest_df.merge(agg, on="Code", how="outer")
         out["TrustNet"] = out["TrustNet"].fillna(0.0)
         out["ForeignNet"] = out["ForeignNet"].fillna(0.0)
         out["TrustNet5D"] = out["TrustNet5D"].fillna(0.0)
+        out["ForeignNet5D"] = out["ForeignNet5D"].fillna(0.0)
         out["TrustBuyDays5D"] = out["TrustBuyDays5D"].fillna(0).astype(int)
         return out
 
@@ -693,6 +697,7 @@ def fetch_tpex_multiday_chips(valid_dates_ymd: list[str], tpex_base: str) -> pd.
                 }
             ).drop_duplicates(subset=["Code"])
             fb["TrustNet5D"] = fb["TrustNet"]
+            fb["ForeignNet5D"] = fb["ForeignNet"]
             fb["TrustBuyDays5D"] = (fb["TrustNet"] > 0).astype(int)
             return fb
     except Exception as ce:
@@ -931,7 +936,9 @@ def load_market_data() -> dict:
     all_stocks["IsNotice"] = all_stocks["Code"].isin(notice_codes)
     all_stocks["IsPunish"] = all_stocks["Code"].isin(punish_codes)
 
-    for col in ["TrustNet", "TrustNet5D", "ForeignNet", "DividendYield"]:
+    for col in ["TrustNet", "TrustNet5D", "ForeignNet", "ForeignNet5D", "DividendYield"]:
+        if col not in all_stocks.columns:
+            all_stocks[col] = 0.0
         all_stocks[col] = all_stocks[col].fillna(0.0)
     all_stocks["TrustBuyDays5D"] = all_stocks["TrustBuyDays5D"].fillna(0).astype(int)
     all_stocks["CumYoY"] = all_stocks["CumYoY"].fillna(all_stocks["RevYoY"])

@@ -1,0 +1,58 @@
+name: Daily Short-Term Exit Alert Monitor (14:35 TW)
+
+on:
+  schedule:
+    # UTC 週一至週五 06:35 ＝ 台灣時間（UTC+8）週一至週五下午 14:35（收盤價全數更新後）
+    - cron: '35 6 * * 1-5'
+  workflow_dispatch:
+
+jobs:
+  monitor-short-term-exits:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 下載程式碼
+        uses: actions/checkout@v4
+
+      - name: 取得台北當日日期
+        id: tw_date
+        run: echo "today=$(TZ='Asia/Taipei' date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+
+      - name: 設定 Python 環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安裝所需套件
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 執行盤後短線出場警報與歷史訊號對帳
+        id: monitor
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+        run: |
+          IS_OPEN=$(python -c "import datetime, tw_calendar as c; d=datetime.datetime.strptime('${{ steps.tw_date.outputs.today }}','%Y-%m-%d').date(); print('true' if c.is_tw_trading_day(d) else 'false')")
+          if [ "$IS_OPEN" != "true" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            echo "今日（${{ steps.tw_date.outputs.today }}）為台灣股市休市日，自動略過。"
+            echo "should_send=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python short_term_exit_monitor.py
+          SHOULD_SEND=$(python -c "import json; d=json.load(open('short_term_exit_summary.json', encoding='utf-8')); print('true' if (d.get('has_urgent_alerts') or '${{ github.event_name }}' == 'workflow_dispatch') else 'false')")
+          echo "should_send=$SHOULD_SEND" >> "$GITHUB_OUTPUT"
+
+      - name: 觸及停利／收盤硬停損／滿7日到期（或手動觸發）才寄出緊急出場信
+        if: steps.monitor.outputs.should_send == 'true'
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "台股短期出場警報(${{ steps.tw_date.outputs.today }})"
+          to: ${{ secrets.MAIL_TO }}
+          from: "GitHub Short-Term Exit Alert <${{ secrets.MAIL_USERNAME }}>"
+          html_body: file://short_term_exit_report.html

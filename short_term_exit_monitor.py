@@ -1,0 +1,474 @@
+"""台股 1～7 天零股短線 — 盤後出場警報雷達 ＋ 歷史短線訊號真實對帳（short_term_exit_monitor.py）。
+
+功能一：真實短線持股盤後監控（讀取 short_term_holdings.csv）
+  - 每個交易日收盤後（14:35）自動以 TWSE／TPEx 官方最新收盤價（＋ FinMind 備援）檢查每一筆持股：
+      1. 🛑 破收盤硬停損（預設買進均價 -7% 或自訂收盤硬停損價）→ 建議明早開盤果斷出場
+      2. 🎯 達目標停利點（預設買進均價 +8% 或自訂停利點）→ 建議獲利了結或分批鎖利
+      3. ⏰ 滿 7 個台灣真實交易日（自動排除國定休市日）→ 依時間停損紀律結清換資金
+      4. ✅ 續抱觀察（顯示即時未實現損益與剩餘交易日）
+  - 匯出 short_term_exit_report.html 與 short_term_exit_summary.json（has_urgent_alerts 控制靜音發信）。
+
+功能二：history_short/ 歷史短線訊號真實勝率對帳
+  - 自動掃描 history_short/short_picks_YYYY-MM-DD.csv，追蹤過去發出的短線訊號在 T+1 開盤進場、
+    收盤 -7% 停損、滿 7 交易日出場（含 5.5 折手續費＋0.3% 稅）之真實勝率與累計損益。
+
+使用方式：
+  .\.venv\Scripts\python.exe short_term_exit_monitor.py
+"""
+
+import datetime
+import glob
+import json
+import os
+import re
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+import free_tw_all_picker as picker
+import tw_calendar as twcal
+
+BASE_DIR = Path(__file__).resolve().parent
+HOLDINGS_FILE = BASE_DIR / "short_term_holdings.csv"
+HISTORY_SHORT_DIR = BASE_DIR / "history_short"
+
+DEFAULT_SL_PCT = 0.07
+DEFAULT_TP_PCT = 0.08
+MAX_HOLD_DAYS = 7
+FEE_DISCOUNT = 0.55
+BUY_FEE = 0.001425 * FEE_DISCOUNT
+SELL_FEE = 0.001425 * FEE_DISCOUNT
+STOCK_TAX = 0.003
+
+
+def fetch_latest_official_closes() -> dict[str, tuple[float, str]]:
+    """一次取得上市（TWSE）與上櫃（TPEx）最新當日收盤價對照表 {code: (close, market)}"""
+    prices: dict[str, tuple[float, str]] = {}
+    try:
+        rows_l = picker.fetch_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", retries=2, delay=2)
+        for r in rows_l:
+            code = str(r.get("Code", "")).strip()
+            px = pd.to_numeric(str(r.get("ClosingPrice", "")).replace(",", ""), errors="coerce")
+            if code and pd.notna(px) and float(px) > 0:
+                prices[code] = (float(px), "上市")
+    except Exception as e:
+        print(f"警告：TWSE 最新收盤價取得失敗 -> {e}")
+
+    try:
+        rows_o = picker.fetch_json("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", retries=2, delay=2)
+        for r in rows_o:
+            code = str(r.get("SecuritiesCompanyCode") or r.get("Code") or "").strip()
+            px = pd.to_numeric(str(r.get("Close") or r.get("ClosingPrice") or "").replace(",", ""), errors="coerce")
+            if code and pd.notna(px) and float(px) > 0:
+                prices[code] = (float(px), "上櫃")
+    except Exception as e:
+        print(f"警告：TPEx 最新收盤價取得失敗 -> {e}")
+
+    return prices
+
+
+def monitor_active_holdings(holdings_path: Path, official_prices: dict[str, tuple[float, str]], today_tw: datetime.date) -> tuple[list[dict], bool]:
+    """檢查 short_term_holdings.csv 內每一檔真實持股是否觸及停損、停利或 7 日時間停損"""
+    if not holdings_path.exists():
+        return [], False
+
+    try:
+        df = pd.read_csv(holdings_path, dtype={"代號": str})
+    except Exception as e:
+        print(f"警告：讀取 {holdings_path.name} 失敗 -> {e}")
+        return [], False
+
+    if df.empty:
+        return [], False
+
+    records: list[dict] = []
+    has_urgent = False
+
+    for _, r in df.iterrows():
+        code = str(r.get("代號", "")).strip()
+        if not code or code.lower() == "nan":
+            continue
+        shares = float(pd.to_numeric(r.get("股數", 0), errors="coerce") or 0.0)
+        cost_px = float(pd.to_numeric(r.get("買進均價", 0), errors="coerce") or 0.0)
+        if shares <= 0 or cost_px <= 0:
+            continue
+
+        market = str(r.get("市場", "")).strip()
+        name = str(r.get("名稱", code)).strip()
+        entry_str = str(r.get("進場日", "")).strip()
+        note = str(r.get("備註", "")).strip()
+        if note.lower() == "nan":
+            note = ""
+
+        # 解析進場日並精準計算持有幾個真實台股交易日
+        try:
+            entry_dt = datetime.datetime.strptime(entry_str, "%Y-%m-%d").date()
+            held_days = twcal.count_tw_trading_days(entry_dt, today_tw)
+            auto_deadline = twcal.add_tw_trading_days(entry_dt, MAX_HOLD_DAYS - 1)
+        except Exception:
+            entry_dt = None
+            held_days = 0
+            auto_deadline = "—"
+
+        deadline_str = str(r.get("時間停損日", "")).strip()
+        if not deadline_str or deadline_str.lower() == "nan":
+            deadline_str = auto_deadline
+
+        tp_custom = pd.to_numeric(r.get("停利點"), errors="coerce")
+        sl_custom = pd.to_numeric(r.get("收盤硬停損"), errors="coerce")
+        tp_px = float(tp_custom) if pd.notna(tp_custom) and float(tp_custom) > 0 else picker.round_tw_tick(cost_px * (1.0 + DEFAULT_TP_PCT))
+        sl_px = float(sl_custom) if pd.notna(sl_custom) and float(sl_custom) > 0 else picker.round_tw_tick(cost_px * (1.0 - DEFAULT_SL_PCT))
+
+        # 取得今日最新收盤價（優先官方 API，缺漏時改抓 FinMind）
+        curr_px = np.nan
+        if code in official_prices:
+            curr_px, auto_mkt = official_prices[code]
+            if not market or market.lower() == "nan":
+                market = auto_mkt
+        else:
+            fm_rows = picker.fetch_finmind_dataset(
+                "TaiwanStockPrice",
+                code,
+                (today_tw - datetime.timedelta(days=10)).strftime("%Y-%m-%d"),
+            )
+            if fm_rows:
+                curr_px = float(pd.to_numeric(fm_rows[-1].get("close"), errors="coerce") or np.nan)
+
+        if not (np.isfinite(curr_px) and curr_px > 0):
+            records.append(
+                {
+                    "狀態": "⚠️ 無法取得報價",
+                    "代號": code,
+                    "名稱": name,
+                    "股數": int(round(shares)),
+                    "買進均價": round(cost_px, 2),
+                    "最新收盤": "—",
+                    "未實現損益(元)": "—",
+                    "報酬率(%)": "—",
+                    "停利點": tp_px,
+                    "收盤硬停損": sl_px,
+                    "已持有交易日": held_days,
+                    "時間停損日": deadline_str,
+                    "建議動作": "請手動確認當日收盤價",
+                    "備註": note,
+                    "urgent": False,
+                }
+            )
+            continue
+
+        # 估算扣除賣出稅費後的淨未實現損益
+        cost_total = shares * cost_px * (1.0 + BUY_FEE)
+        net_val = shares * curr_px * (1.0 - SELL_FEE - STOCK_TAX)
+        pnl_twd = int(round(net_val - cost_total))
+        ret_pct = round((net_val / cost_total - 1.0) * 100.0, 2)
+
+        urgent = False
+        if curr_px <= sl_px:
+            status = "🛑 破收盤硬停損"
+            action = f"收盤 {curr_px:.2f} ≤ 停損價 {sl_px:.2f}，請於明早開盤果斷出場！"
+            urgent = True
+        elif curr_px >= tp_px:
+            status = "🎯 達目標停利點"
+            action = f"收盤 {curr_px:.2f} ≥ 停利點 {tp_px:.2f}，建議獲利了結或分批鎖利！"
+            urgent = True
+        elif held_days >= MAX_HOLD_DAYS or (deadline_str != "—" and today_tw.strftime("%Y-%m-%d") >= deadline_str):
+            status = "⏰ 滿7日時間停損"
+            action = f"已持有 {held_days} 個交易日（到期日 {deadline_str}），依短線紀律結清換資金！"
+            urgent = True
+        else:
+            remain = max(0, MAX_HOLD_DAYS - held_days)
+            status = "✅ 續抱觀察"
+            action = f"尚餘約 {remain} 個交易日；距停利 {(tp_px / curr_px - 1) * 100:+.1f}%、距停損 {(sl_px / curr_px - 1) * 100:+.1f}%"
+
+        if urgent:
+            has_urgent = True
+
+        records.append(
+            {
+                "狀態": status,
+                "代號": code,
+                "名稱": name,
+                "股數": int(round(shares)),
+                "買進均價": round(cost_px, 2),
+                "最新收盤": round(curr_px, 2),
+                "未實現損益(元)": pnl_twd,
+                "報酬率(%)": ret_pct,
+                "停利點": tp_px,
+                "收盤硬停損": sl_px,
+                "已持有交易日": held_days,
+                "時間停損日": deadline_str,
+                "建議動作": action,
+                "備註": note,
+                "urgent": urgent,
+            }
+        )
+
+    return records, has_urgent
+
+
+def track_short_history_performance(history_dir: Path) -> dict:
+    """追蹤 history_short/short_picks_YYYY-MM-DD.csv 歷史短線訊號真實勝率（含稅費）"""
+    if not history_dir.exists():
+        return {
+            "ok": True,
+            "snapshots": 0,
+            "evaluated_trades": 0,
+            "win_rate_pct": 0.0,
+            "avg_net_return_pct": 0.0,
+            "trades": [],
+        }
+
+    files = sorted(glob.glob(str(history_dir / "short_picks_*.csv")))
+    raw_entries = []
+    tickers_needed: set[str] = set()
+
+    for f in files:
+        m = re.search(r"short_picks_(\d{4}-\d{2}-\d{2})\.csv$", os.path.basename(f))
+        if not m:
+            continue
+        sig_date = m.group(1)
+        try:
+            df = pd.read_csv(f, dtype={"代號": str})
+        except Exception:
+            continue
+        if df.empty:
+            continue
+        for _, r in df.iterrows():
+            code = str(r.get("代號", "")).strip()
+            shares = float(pd.to_numeric(r.get("建議零股股數", 0), errors="coerce") or 0.0)
+            if not code or shares <= 0:
+                continue
+            mkt = str(r.get("市場", "上市")).strip()
+            tk = f"{code}.TWO" if mkt == "上櫃" else f"{code}.TW"
+            tickers_needed.add(tk)
+            raw_entries.append(
+                {
+                    "sig_date": sig_date,
+                    "code": code,
+                    "name": str(r.get("名稱", code)),
+                    "ticker": tk,
+                    "signal_type": str(r.get("訊號類型", "")),
+                    "prev_close": float(pd.to_numeric(r.get("前日收盤", np.nan), errors="coerce")),
+                }
+            )
+
+    if not raw_entries:
+        return {
+            "ok": True,
+            "snapshots": len(files),
+            "evaluated_trades": 0,
+            "win_rate_pct": 0.0,
+            "avg_net_return_pct": 0.0,
+            "trades": [],
+        }
+
+    ohlcv_map = picker.fetch_ohlcv_batch(sorted(tickers_needed), period="6mo", max_workers=6)
+    eval_trades = []
+
+    for ent in raw_entries:
+        df_px = ohlcv_map.get(ent["ticker"])
+        if df_px is None or df_px.empty:
+            continue
+        sig_ts = pd.to_datetime(ent["sig_date"])
+        # 尋找訊號日當天或之後最近一個交易日作為進場日
+        future = df_px[df_px.index >= sig_ts]
+        if future.empty:
+            continue
+        entry_dt = future.index[0]
+        entry_open = float(future["Open"].iloc[0])
+        if not (np.isfinite(entry_open) and entry_open > 0):
+            entry_open = float(future["Close"].iloc[0])
+
+        # 跳空逾 +3% 依紀律放棄進場
+        if np.isfinite(ent["prev_close"]) and ent["prev_close"] > 0:
+            if (entry_open / ent["prev_close"] - 1.0) > 0.03:
+                continue
+
+        window = future.iloc[:MAX_HOLD_DAYS]
+        exit_dt = window.index[-1]
+        exit_px = float(window["Close"].iloc[-1])
+        reason = f"滿{len(window)}日結算" if len(window) >= MAX_HOLD_DAYS else f"持有中(第{len(window)}日)"
+
+        for dt_i, row_i in window.iterrows():
+            cl = float(row_i["Close"])
+            if np.isfinite(cl) and (cl / entry_open - 1.0) <= -DEFAULT_SL_PCT:
+                exit_dt = dt_i
+                exit_px = cl
+                reason = "收盤-7%硬停損"
+                break
+
+        net_ret = ((exit_px / entry_open) * (1.0 - SELL_FEE - STOCK_TAX) / (1.0 + BUY_FEE) - 1.0) * 100.0
+        eval_trades.append(
+            {
+                "訊號日": ent["sig_date"],
+                "進場日": entry_dt.strftime("%Y-%m-%d"),
+                "出場/追蹤日": exit_dt.strftime("%Y-%m-%d"),
+                "訊號類型": ent["signal_type"],
+                "代號": ent["code"],
+                "名稱": ent["name"],
+                "開盤進場價": round(entry_open, 2),
+                "出場/最新價": round(exit_px, 2),
+                "淨報酬(%)": round(net_ret, 2),
+                "狀態": reason,
+            }
+        )
+
+    if eval_trades:
+        tdf = pd.DataFrame(eval_trades)
+        win_rate = float((tdf["淨報酬(%)"] > 0).mean() * 100.0)
+        avg_ret = float(tdf["淨報酬(%)"].mean())
+        tdf.to_csv(BASE_DIR / "short_term_perf_summary.csv", index=False, encoding="utf-8-sig")
+    else:
+        win_rate = 0.0
+        avg_ret = 0.0
+
+    summary = {
+        "ok": True,
+        "snapshots": len(files),
+        "evaluated_trades": len(eval_trades),
+        "win_rate_pct": round(win_rate, 1),
+        "avg_net_return_pct": round(avg_ret, 2),
+        "trades": eval_trades,
+    }
+    (BASE_DIR / "short_term_perf_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    return summary
+
+
+def render_exit_report_html(records: list[dict], perf: dict, today_str: str, run_ts: str, has_urgent: bool) -> str:
+    """輸出盤後短線出場警報 HTML 信件"""
+    banner_bg = "#b91c1c" if has_urgent else "#0f766e"
+    banner_title = (
+        f"🚨 台股短期出場警報({today_str}) — 有持股觸發出場條件！"
+        if has_urgent
+        else f"🛡️ 台股短期盤後巡檢({today_str}) — 目前無緊急出場訊號"
+    )
+
+    if not records:
+        rows_html = """
+        <tr>
+          <td colspan="10" style="padding:20px; text-align:center; color:#64748b;">
+            目前 <code>short_term_holdings.csv</code> 尚無持有部位。買進成交後請於該檔新增一行即可自動開啟每日 14:35 出場監控。
+          </td>
+        </tr>
+        """
+    else:
+        parts = []
+        for r in records:
+            bg = "#fef2f2" if r["urgent"] else "#ffffff"
+            pnl = r["未實現損益(元)"]
+            pnl_str = f"{pnl:+,} 元" if isinstance(pnl, (int, float)) else str(pnl)
+            ret = r["報酬率(%)"]
+            ret_str = f"{ret:+.2f}%" if isinstance(ret, (int, float)) else str(ret)
+            ret_col = "#dc2626" if (isinstance(ret, (int, float)) and ret > 0) else "#16a34a"
+            parts.append(
+                f"""
+                <tr style="background:{bg}; border-bottom:1px solid #e2e8f0;">
+                  <td style="padding:10px 6px; font-weight:700;">{r['狀態']}</td>
+                  <td style="padding:10px 6px; font-weight:700;">{r['代號']} {r['名稱']}</td>
+                  <td style="padding:10px 6px; text-align:right;">{r['股數']:,} 股</td>
+                  <td style="padding:10px 6px; text-align:right;">{r['買進均價']:.2f}</td>
+                  <td style="padding:10px 6px; text-align:right; font-weight:700;">{r['最新收盤']}</td>
+                  <td style="padding:10px 6px; text-align:right; font-weight:700; color:{ret_col};">{pnl_str}<br><span style="font-size:10px;">{ret_str}</span></td>
+                  <td style="padding:10px 6px; text-align:right; color:#be123c; font-weight:600;">{r['停利點']}</td>
+                  <td style="padding:10px 6px; text-align:right; color:#16a34a; font-weight:600;">{r['收盤硬停損']}</td>
+                  <td style="padding:10px 6px; text-align:center;">第 {r['已持有交易日']} 日<br><span style="font-size:10px;color:#64748b;">到期 {r['時間停損日']}</span></td>
+                  <td style="padding:10px 6px; font-size:12px; color:#0f172a;">{r['建議動作']}</td>
+                </tr>
+                """
+            )
+        rows_html = "\n".join(parts)
+
+    perf_note = (
+        f"歷史短線訊號存檔（<code>history_short/</code>）：共 {perf['snapshots']} 期、已追蹤 {perf['evaluated_trades']} 筆實際進場訊號，"
+        f"勝率 <strong>{perf['win_rate_pct']:.1f}%</strong>、平均單筆淨報酬 <strong>{perf['avg_net_return_pct']:+.2f}%</strong>。"
+        if perf["evaluated_trades"] > 0
+        else f"歷史短線訊號存檔（<code>history_short/</code>）：目前累計 {perf['snapshots']} 期，尚待累積有效進場訊號後自動計算實盤勝率。"
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-Hant">
+<head><meta charset="UTF-8"></head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans TC', sans-serif; background:#f1f5f9; padding:20px; margin:0;">
+  <div style="max-width:1080px; margin:0 auto; background:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 4px 12px rgba(15,23,42,0.08);">
+    <div style="background:{banner_bg}; color:#ffffff; padding:18px 24px;">
+      <h2 style="margin:0 0 4px 0; font-size:19px;">{banner_title}</h2>
+      <p style="margin:0; font-size:12px; color:#f1f5f9;">檢查時間：{run_ts}（已內建 2026～2027 台灣證交所國定休市日）</p>
+    </div>
+    <div style="padding:18px 24px; overflow-x:auto;">
+      <table style="width:100%; border-collapse:collapse; min-width:880px; font-size:12px;">
+        <thead>
+          <tr style="background:#e2e8f0; color:#1e293b;">
+            <th style="padding:9px 6px; text-align:left;">監控狀態</th>
+            <th style="padding:9px 6px; text-align:left;">代號／名稱</th>
+            <th style="padding:9px 6px; text-align:right;">持股</th>
+            <th style="padding:9px 6px; text-align:right;">買進均價</th>
+            <th style="padding:9px 6px; text-align:right;">今日收盤</th>
+            <th style="padding:9px 6px; text-align:right;">淨未實現損益</th>
+            <th style="padding:9px 6px; text-align:right;">停利點</th>
+            <th style="padding:9px 6px; text-align:right;">收盤硬停損</th>
+            <th style="padding:9px 6px; text-align:center;">持有天數</th>
+            <th style="padding:9px 6px; text-align:left;">建議操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows_html}
+        </tbody>
+      </table>
+      <div style="margin-top:12px; padding:10px 14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; font-size:12px; color:#334155;">
+        📊 {perf_note}
+      </div>
+    </div>
+  </div>
+</body>
+</html>
+"""
+
+
+def run_exit_monitor() -> dict:
+    """執行每日 14:35 盤後持股出場監控與 history_short/ 歷史短線對帳"""
+    picker.load_dotenv_file()
+    now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
+    today_tw = now_tw.date()
+    today_str = today_tw.strftime("%Y-%m-%d")
+    run_ts = now_tw.strftime("%Y-%m-%d %H:%M (台北時間)")
+
+    if not twcal.is_tw_trading_day(today_tw):
+        print(f"今日（{today_str}）為台灣股市休市日，仍可執行靜態檢視。")
+
+    print("1/2 正在讀取最新官方收盤價並檢核 short_term_holdings.csv 持股...")
+    official_prices = fetch_latest_official_closes()
+    records, has_urgent = monitor_active_holdings(HOLDINGS_FILE, official_prices, today_tw)
+
+    print("2/2 正在掃描 history_short/ 歷史短線訊號對帳...")
+    perf = track_short_history_performance(HISTORY_SHORT_DIR)
+
+    html_doc = render_exit_report_html(records, perf, today_str, run_ts, has_urgent)
+    (BASE_DIR / "short_term_exit_report.html").write_text(html_doc, encoding="utf-8")
+
+    summary = {
+        "checked_at_tw": run_ts,
+        "today": today_str,
+        "is_trading_day": twcal.is_tw_trading_day(today_tw),
+        "holding_count": len(records),
+        "has_urgent_alerts": has_urgent,
+        "holdings": records,
+        "history_perf": {
+            "snapshots": perf["snapshots"],
+            "evaluated_trades": perf["evaluated_trades"],
+            "win_rate_pct": perf["win_rate_pct"],
+            "avg_net_return_pct": perf["avg_net_return_pct"],
+        },
+    }
+    (BASE_DIR / "short_term_exit_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    print(f"盤後出場監控完成：目前持股 {len(records)} 檔｜緊急出場警報={has_urgent}")
+    if records:
+        for r in records:
+            print(f"  - {r['狀態']} | {r['代號']} {r['名稱']} | 現價 {r['最新收盤']} | {r['建議動作']}")
+    print(f"歷史短線追蹤：共 {perf['snapshots']} 期、已評估 {perf['evaluated_trades']} 筆（勝率 {perf['win_rate_pct']:.1f}%）")
+    return summary
+
+
+if __name__ == "__main__":
+    run_exit_monitor()

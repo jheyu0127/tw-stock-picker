@@ -10,6 +10,9 @@ on:
 jobs:
   run-short-term-radar:
     runs-on: ubuntu-latest
+    # 開啟寫入權限，將每日短線名單自動存檔至 history_short/ 供日後勝率對帳
+    permissions:
+      contents: write
 
     steps:
       - name: 下載程式碼
@@ -29,16 +32,22 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: 執行 1～7 天零股短線盤前雷達（含台指期夜盤＋費半風控）
+      - name: 檢查是否為台股交易日並執行盤前短線雷達
         id: scan
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: |
+          IS_OPEN=$(python -c "import datetime, tw_calendar as c; d=datetime.datetime.strptime('${{ steps.tw_date.outputs.today }}','%Y-%m-%d').date(); print('true' if c.is_tw_trading_day(d) else 'false')")
+          if [ "$IS_OPEN" != "true" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            echo "今日（${{ steps.tw_date.outputs.today }}）為台灣股市休市日，自動略過。"
+            echo "should_send=false" >> "$GITHUB_OUTPUT"
+            echo "should_archive=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           python short_term_scanner.py
           SHOULD_SEND=$(python -c "import json; d=json.load(open('short_term_summary.json', encoding='utf-8')); print('true' if (d.get('has_active_signals') or '${{ github.event_name }}' == 'workflow_dispatch') else 'false')")
           echo "should_send=$SHOULD_SEND" >> "$GITHUB_OUTPUT"
-          SIG_CNT=$(python -c "import json; d=json.load(open('short_term_summary.json', encoding='utf-8')); print(d.get('signal_count', 0))")
-          echo "signal_count=$SIG_CNT" >> "$GITHUB_OUTPUT"
+          echo "should_archive=true" >> "$GITHUB_OUTPUT"
 
       - name: 有有效短線訊號（或手動觸發）才寄送盤前雷達信件
         if: steps.scan.outputs.should_send == 'true'
@@ -54,3 +63,19 @@ jobs:
           from: "GitHub Short-Term Radar <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://short_term_report.html
           attachments: short_term_picks.csv
+
+      - name: 自動存檔每日短線名單至 history_short/ 供勝率對帳
+        if: steps.scan.outputs.should_archive == 'true'
+        run: |
+          mkdir -p history_short
+          cp short_term_picks.csv "history_short/short_picks_${{ steps.tw_date.outputs.today }}.csv"
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add "history_short/short_picks_${{ steps.tw_date.outputs.today }}.csv"
+          if ! git diff --staged --quiet; then
+            git commit -m "Archive short-term picks (${{ steps.tw_date.outputs.today }})"
+            git pull --rebase
+            git push
+          else
+            echo "今日短線存檔無變動，略過重複提交。"
+          fi
