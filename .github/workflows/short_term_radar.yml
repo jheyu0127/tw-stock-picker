@@ -49,7 +49,7 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "【台股1-7天盤前短線雷達 ${{ steps.tw_date.outputs.today }}】精選 ${{ steps.scan.outputs.signal_count }} 檔（含台指夜盤+費半風控）"
+          subject: "台股短期(${{ steps.tw_date.outputs.today }})"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Short-Term Radar <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://short_term_report.html

@@ -29,8 +29,8 @@ import free_tw_all_picker as picker
 
 BASE_DIR = Path(__file__).resolve().parent
 
-UNIT_BUDGET = 25000              # 單筆短線零股建議投入：25,000 元（單次最多 3 筆）
-MAX_PICKS = 3
+UNIT_BUDGET = 20000              # 單筆短線零股建議投入：20,000 元（單次最多 5 筆 = 10 萬元）
+MAX_PICKS = 5                    # 最多精選 5 檔短線標的（較原 3 檔增加 2 檔）
 POOL_SIZE = 200                  # 真總市值前 200 大高流動性龍頭
 MIN_AVG_VAL_20 = 150_000_000     # 20 日均成交額 >= 1.5 億元（確保零股盤中好成交）
 CLOSE_SL_PCT = 0.07              # 收盤跌破 -7% 硬停損
@@ -260,19 +260,19 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     if p0 >= ma60_0:
         market_mode = "ACTIVE"
         watch_only = False
-        gate_title = "🟢 短線多頭開放模式（0050 站上季線｜單筆 25,000 元，最多 3 檔）"
+        gate_title = f"🟢 短線多頭開放模式（0050 站上季線｜單筆 {UNIT_BUDGET:,} 元，最多 {MAX_PICKS} 檔）"
         gate_color = "#dc2626"
         gate_note = f"0050 收盤 {p0:.2f} 站穩季線 {ma60_0:.2f}（月線 {ma20_0:.2f}），符合 5 年回測正期望環境。"
     elif p0 >= ma20_0:
         market_mode = "CAUTIOUS"
         watch_only = False
-        gate_title = "🟡 短線反彈警戒模式（0050 站回月線但低於季線｜減半至單筆 15,000 元，最多 2 檔）"
+        gate_title = f"🟡 短線反彈警戒模式（0050 站回月線但低於季線｜減量至單筆 12,500 元，最多 4 檔）"
         gate_color = "#d97706"
         gate_note = f"0050 收盤 {p0:.2f} 站回月線 {ma20_0:.2f}，惟仍在季線 {ma60_0:.2f} 下方，減量試單並嚴守收盤 -7% 停損。"
     else:
         market_mode = "WATCH_ONLY"
         watch_only = True
-        gate_title = "🔴 短線空頭避險模式（0050 低於月線與季線｜0 元空手，僅列觀察訊號）"
+        gate_title = f"🔴 短線空頭避險模式（0050 低於月線與季線｜0 元空手，僅列 Top {MAX_PICKS} 觀察訊號）"
         gate_color = "#16a34a"
         gate_note = f"0050 收盤 {p0:.2f} 同時低於月線 {ma20_0:.2f} 與季線 {ma60_0:.2f}；5 年回測證實大盤空頭期做短線勝率大降，嚴守 0 元觀望。"
 
@@ -286,10 +286,10 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     elif overnight["overnight_shock"] and watch_only:
         gate_note += f" 另偵測到隔夜重挫（{'；'.join(overnight['shock_reasons'])}），開盤波動加劇，更須嚴守空手。"
     elif overnight["gap_warnings"]:
-        gate_note += f" ⚡ 提醒：{'；'.join(overnight['gap_warnings'])}，請嚴守「跳空逾 +4.5% 放棄不追」紀律！"
+        gate_note += f" ⚡ 提醒：{'；'.join(overnight['gap_warnings'])}，請嚴守「跳空逾 +3% 放棄不追」紀律！"
 
-    active_budget = 0 if watch_only else (15000 if market_mode == "CAUTIOUS" else UNIT_BUDGET)
-    active_max_n = MAX_PICKS if watch_only else (2 if market_mode == "CAUTIOUS" else MAX_PICKS)
+    active_budget = 0 if watch_only else (12500 if market_mode == "CAUTIOUS" else UNIT_BUDGET)
+    active_max_n = MAX_PICKS if watch_only else (4 if market_mode == "CAUTIOUS" else MAX_PICKS)
 
     pool = all_stocks[
         (~all_stocks["IsPunish"])
@@ -342,6 +342,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
         avg_vol_20 = float(v.tail(20).mean())
         vol_ratio = (float(v.iloc[-1]) / avg_vol_20) if avg_vol_20 > 0 else 0.0
         high20_prev = float(h.iloc[-21:-1].max())
+        mom20 = px / float(c.iloc[-21]) - 1.0
         mom60 = px / float(c.iloc[-61]) - 1.0
         bias60 = px / ma60 - 1.0
         atr14 = picker.compute_atr14(df)
@@ -391,14 +392,30 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
             matched_type = "🏦 T｜投信剛啟動"
             matched_reason = f"投信連買 {trust_days} 天累計 +{int(round(trust_5d)):,} 張（最近一日 +{int(round(trust_1d)):,}），乖離僅 {bias60*100:+.1f}%"
             score = 88.0 + trust_val_ratio * 300.0 + mom60 * 30.0
+        elif (
+            px > ma20 > ma60
+            and trust_5d > 0
+            and mom20 > 0.02
+            and -0.025 <= ret1 <= 0.065
+            and bias60 <= 0.25
+        ):
+            # 遞補高品質多頭順勢龍頭（容許當日小幅健康休息，方便隔日低接），確保最多可提供 5 檔
+            matched_type = "📈 D｜投信多頭順勢"
+            matched_reason = f"站穩月季線且投信 5 日買超 +{int(round(trust_5d)):,} 張（買 {trust_days} 天），近月動能 {mom20*100:+.1f}%"
+            score = 72.0 + trust_val_ratio * 220.0 + mom20 * 40.0 + mom60 * 20.0
 
         if matched_type:
-            entry_low = picker.round_tw_tick(px * 0.985)
-            entry_high = picker.round_tw_tick(px * 1.035)
-            chase_abort = picker.round_tw_tick(px * 1.045)
+            # 極窄可買進區間（約前日收盤上下 ±0.8%～1.0%，總寬度控制在 ~1.5%～2.0% 內並對齊合法檔位）
+            entry_low = picker.round_tw_tick(max(px * 0.990, px - 0.30 * atr14))
+            entry_high = picker.round_tw_tick(min(px * 1.010, px + 0.30 * atr14))
+            if entry_low >= entry_high:
+                entry_low = picker.round_tw_tick(px * 0.992)
+                entry_high = picker.round_tw_tick(px * 1.008)
+            chase_abort = picker.round_tw_tick(px * 1.030)
             sl_px = picker.round_tw_tick(px * (1.0 - CLOSE_SL_PCT))
-            tp_low = picker.round_tw_tick(max(px * 1.07, px + 2.0 * atr14))
-            tp_high = picker.round_tw_tick(max(px * 1.12, px + 3.5 * atr14))
+            # 明確單一目標停利點（對齊台股合法檔位，確保相對於 -7% 停損具正向盈虧比）
+            tp_target = picker.round_tw_tick(max(px * 1.08, px + 2.2 * atr14))
+            tp_pct = round((tp_target / px - 1.0) * 100.0, 1)
 
             shares = int(active_budget // px) if active_budget > 0 else 0
             est_amt = int(round(shares * px))
@@ -413,10 +430,11 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
                     "總市值(億)": round(float(r["MarketCapBillion"]), 1) if pd.notna(r.get("MarketCapBillion")) else "—",
                     "前日收盤": round(px, 2),
                     "當日漲跌(%)": round(ret1 * 100.0, 2),
-                    "開盤掛單區間": f"{picker.format_tw_price(entry_low)}～{picker.format_tw_price(entry_high)}",
+                    "可買進區間": f"{picker.format_tw_price(entry_low)}～{picker.format_tw_price(entry_high)}",
                     "跳空放棄價": picker.format_tw_price(chase_abort),
+                    "停利點": picker.format_tw_price(tp_target),
+                    "停利幅度(%)": tp_pct,
                     "收盤硬停損(-7%)": picker.format_tw_price(sl_px),
-                    "短線參考停利": f"{picker.format_tw_price(tp_low)}～{picker.format_tw_price(tp_high)}",
                     "投信5日(張)": int(round(trust_5d)),
                     "投信連買天數": trust_days,
                     "注意股": "⚠️注意股" if bool(r.get("IsNotice", False)) else "正常",
@@ -496,7 +514,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     else:
         vix_color, vix_title, vix_detail = "#64748b", "無法取得", "—"
 
-    print(f"\n=== 1～7 天零股短線盤前雷達（{latest_0050_date}）===")
+    print(f"\n=== 台股短期({latest_0050_date}) ===")
     print(f"大盤閘門：{gate_title}")
     print(f"隔夜關鍵：台指期全 {tx_title} ｜ 費半 {sox_title} ｜ TSM ADR {tsm_title} ｜ {vix_title}")
     if picks_df.empty:
@@ -504,7 +522,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     else:
         print(
             picks_df[
-                ["訊號類型", "代號", "名稱", "前日收盤", "開盤掛單區間", "收盤硬停損(-7%)", "短線參考停利", "時間停損日", "投信5日(張)", "建議零股股數"]
+                ["訊號類型", "代號", "名稱", "前日收盤", "可買進區間", "停利點", "停利幅度(%)", "收盤硬停損(-7%)", "時間停損日", "投信5日(張)", "建議零股股數"]
             ].to_string(index=False)
         )
 
@@ -515,13 +533,14 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     picks_df.to_csv(csv_path, index=False, encoding="utf-8-sig")
 
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
+    today_date_str = now_tw.strftime("%Y-%m-%d")
     run_ts = now_tw.strftime("%Y-%m-%d %H:%M (台北時間)")
 
     if picks_df.empty:
         table_body = """
         <tr>
           <td colspan="10" style="padding: 22px; text-align: center; color: #64748b; font-size: 13px;">
-            今日全市場真市值前 200 大龍頭股無符合「B 帶量突破 / C 回測10日線轉紅 / T 投信剛啟動」之高勝率短線訊號，維持空手觀望。
+            今日全市場真市值前 200 大龍頭股無符合短線條件之標的，維持空手觀望。
           </td>
         </tr>
         """
@@ -537,9 +556,9 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
                   <td style="padding:10px 6px; font-weight:700; color:#0f172a;">{r['訊號類型']}</td>
                   <td style="padding:10px 6px; font-weight:700; color:#0f172a;">{r['代號']} {r['名稱']}<br><span style="font-size:10px;color:#64748b;">{r['市場']}｜市值{r['總市值(億)']}億</span>{notice_tag}</td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700;">{r['前日收盤']:.2f}<br><span style="font-size:10px;color:#dc2626;">{r['當日漲跌(%)']:+.2f}%</span></td>
-                  <td style="padding:10px 6px; text-align:right; font-weight:700; color:#b45309;">{r['開盤掛單區間']}<br><span style="font-size:10px;color:#64748b;">跳空&gt;{r['跳空放棄價']}不追</span></td>
+                  <td style="padding:10px 6px; text-align:right; font-weight:700; color:#b45309;">{r['可買進區間']}<br><span style="font-size:10px;color:#64748b;">跳空&gt;{r['跳空放棄價']}不追</span></td>
+                  <td style="padding:10px 6px; text-align:right; font-weight:700; color:#be123c;">{r['停利點']}<br><span style="font-size:10px;color:#64748b;">+{r['停利幅度(%)']:.1f}%</span></td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700; color:#16a34a;">{r['收盤硬停損(-7%)']}</td>
-                  <td style="padding:10px 6px; text-align:right; font-weight:700; color:#be123c;">{r['短線參考停利']}</td>
                   <td style="padding:10px 6px; text-align:center; color:#334155;">{r['時間停損日']}</td>
                   <td style="padding:10px 6px; text-align:right; color:#334155;">{int(r['投信5日(張)']):+,} 張<br><span style="font-size:10px;color:#64748b;">買{r['投信連買天數']}天｜融資{r['10日融資(%)']}%</span></td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700;">{shares_txt}</td>
@@ -555,7 +574,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans TC', sans-serif; background:#f1f5f9; padding:20px; margin:0;">
   <div style="max-width:1180px; margin:0 auto; background:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 4px 12px rgba(15,23,42,0.08);">
     <div style="background:linear-gradient(135deg,#1e293b 0%,#0f766e 100%); color:#ffffff; padding:20px 26px;">
-      <h2 style="margin:0 0 6px 0; font-size:20px;">⚡ 台股 1～7 天零股短線盤前雷達（含台指期全夜盤 ＋ 費半風控）</h2>
+      <h2 style="margin:0 0 6px 0; font-size:20px;">台股短期({today_date_str})</h2>
       <p style="margin:0; font-size:12px; color:#cbd5e1;">
         產生時間：{run_ts} ｜ 0050：{latest_0050_date}（{source_0050}） ｜ TWSE 籌碼：{latest_twse_date}
       </p>
@@ -604,9 +623,9 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
             <th style="padding:9px 6px; text-align:left;">訊號類型</th>
             <th style="padding:9px 6px; text-align:left;">代號／名稱</th>
             <th style="padding:9px 6px; text-align:right;">前日收盤</th>
-            <th style="padding:9px 6px; text-align:right;">開盤掛單區間</th>
+            <th style="padding:9px 6px; text-align:right;">可買進區間</th>
+            <th style="padding:9px 6px; text-align:right;">停利點</th>
             <th style="padding:9px 6px; text-align:right;">收盤硬停損</th>
-            <th style="padding:9px 6px; text-align:right;">短線參考停利</th>
             <th style="padding:9px 6px; text-align:center;">時間停損日</th>
             <th style="padding:9px 6px; text-align:right;">籌碼／融資</th>
             <th style="padding:9px 6px; text-align:right;">零股試算</th>
@@ -622,7 +641,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     <div style="padding:14px 26px; background:#f1f5f9; border-top:1px solid #e2e8f0; font-size:12px; color:#475569; line-height:1.6;">
       <strong>盤前短線操作鐵律（5 年真實含 0.76% 稅費滑價回測結論）：</strong>
       1. 隔夜急殺防接刀：台指期夜盤 ≤ -1.5% 或費半／TSM ≤ -2.5% 時自動降級為 0 股觀察。&nbsp;
-      2. 絕不追高：開盤跳空超過「跳空放棄價（+4.5%）」一律放棄不追。&nbsp;
+      2. 絕不追高：開盤跳空超過「跳空放棄價（+3.0%）」一律放棄不追。&nbsp;
       3. 嚴守收盤 -7% 硬停損與滿 <strong>7 個交易日</strong>時間停損，絕不把短線單抱成長期套牢。&nbsp;
       4. 資金分帳：建議僅動用總資金 20%～30%，主資金仍依 v4.3 週報紀律運作。
     </div>
