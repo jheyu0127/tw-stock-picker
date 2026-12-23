@@ -211,12 +211,16 @@ def fetch_yahoo_chart_direct(ticker: str, period: str = "1y", retries: int = 3) 
 
             tz_name = res.get("meta", {}).get("exchangeTimezoneName", "Asia/Taipei")
             idx = pd.to_datetime(timestamps, unit="s", utc=True).tz_convert(tz_name).normalize().tz_localize(None)
+            raw_c_s = pd.to_numeric(raw_close, errors="coerce") if raw_close else pd.to_numeric(close_vals, errors="coerce")
+            adj_c_s = pd.to_numeric(close_vals, errors="coerce")
+            # 以 adjclose / raw_close 比例同步還原 Open / High / Low，避免除權息與分割造成開高低與收盤價失真
+            adj_ratio = np.where((raw_c_s > 0) & np.isfinite(raw_c_s) & np.isfinite(adj_c_s), adj_c_s / raw_c_s, 1.0)
             df = pd.DataFrame(
                 {
-                    "Open": pd.to_numeric(q.get("open"), errors="coerce"),
-                    "High": pd.to_numeric(q.get("high"), errors="coerce"),
-                    "Low": pd.to_numeric(q.get("low"), errors="coerce"),
-                    "Close": pd.to_numeric(close_vals, errors="coerce"),
+                    "Open": pd.to_numeric(q.get("open"), errors="coerce") * adj_ratio,
+                    "High": pd.to_numeric(q.get("high"), errors="coerce") * adj_ratio,
+                    "Low": pd.to_numeric(q.get("low"), errors="coerce") * adj_ratio,
+                    "Close": adj_c_s,
                     "Volume": pd.to_numeric(q.get("volume"), errors="coerce"),
                 },
                 index=idx,

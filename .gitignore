@@ -22,6 +22,12 @@ backtest_comparison.csv
 backtest_comparison.json
 backtest_lab_chart.png
 backtest_summary.html
+short_term_backtest.csv
+short_term_backtest.json
+short_term_backtest_chart.png
+short_term_picks.csv
+short_term_summary.json
+short_term_report.html
 
 # 作業系統與編輯器暫存檔
 .DS_Store
