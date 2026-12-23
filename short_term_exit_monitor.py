@@ -44,16 +44,31 @@ SELL_FEE = 0.001425 * FEE_DISCOUNT
 STOCK_TAX = 0.003
 
 
-def fetch_latest_official_closes() -> dict[str, tuple[float, str]]:
-    """一次取得上市（TWSE）與上櫃（TPEx）最新當日收盤價對照表 {code: (close, market)}"""
-    prices: dict[str, tuple[float, str]] = {}
+def _roc_to_iso(raw: str) -> str:
+    """將民國 7 碼日期（如 '1151223'）轉為 '2026-12-23'；失敗時回傳空字串"""
+    s = re.sub(r"\D", "", str(raw or "").strip())
+    if len(s) not in (6, 7):
+        return ""
+    try:
+        y = int(s[:-4]) + 1911
+        m = int(s[-4:-2])
+        d = int(s[-2:])
+        return datetime.date(y, m, d).strftime("%Y-%m-%d")
+    except Exception:
+        return ""
+
+
+def fetch_latest_official_closes() -> dict[str, tuple[float, str, str]]:
+    """一次取得上市（TWSE）與上櫃（TPEx）官方收盤價對照表 {code: (close, market, date_str)}"""
+    prices: dict[str, tuple[float, str, str]] = {}
     try:
         rows_l = picker.fetch_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", retries=2, delay=2)
         for r in rows_l:
             code = str(r.get("Code", "")).strip()
             px = pd.to_numeric(str(r.get("ClosingPrice", "")).replace(",", ""), errors="coerce")
+            dt_s = _roc_to_iso(r.get("Date", ""))
             if code and pd.notna(px) and float(px) > 0:
-                prices[code] = (float(px), "上市")
+                prices[code] = (float(px), "上市", dt_s)
     except Exception as e:
         print(f"警告：TWSE 最新收盤價取得失敗 -> {e}")
 
@@ -62,19 +77,24 @@ def fetch_latest_official_closes() -> dict[str, tuple[float, str]]:
         for r in rows_o:
             code = str(r.get("SecuritiesCompanyCode") or r.get("Code") or "").strip()
             px = pd.to_numeric(str(r.get("Close") or r.get("ClosingPrice") or "").replace(",", ""), errors="coerce")
+            dt_s = _roc_to_iso(r.get("Date", ""))
             if code and pd.notna(px) and float(px) > 0:
-                prices[code] = (float(px), "上櫃")
+                prices[code] = (float(px), "上櫃", dt_s)
     except Exception as e:
         print(f"警告：TPEx 最新收盤價取得失敗 -> {e}")
 
     return prices
 
 
-def fetch_peak_highs_since_entry(
+def fetch_holdings_ohlcv_stats(
     holdings_df: pd.DataFrame,
-    official_prices: dict[str, tuple[float, str]],
-) -> dict[str, float]:
-    """取得每檔持股自進場日以來之最高價（用於判斷是否曾漲逾 +5% 啟動獲利保本警戒）"""
+    official_prices: dict[str, tuple[float, str, str]],
+) -> tuple[dict[str, float], dict[str, tuple[float, str]]]:
+    """一次抓取持股近 1 個月還原 OHLCV：回傳 (進場後最高價對照表, 最新收盤與日期對照表)。
+
+    由於 TWSE OpenAPI STOCK_DAY_ALL 常於盤後數小時（傍晚）才換日，
+    14:35 盤後檢核必須比對 Yahoo v8 與 FinMind 日期，一律採用「日期最新」的真實收盤價！
+    """
     tickers_needed: dict[str, str] = {}
     for _, r in holdings_df.iterrows():
         code = str(r.get("代號", "")).strip()
@@ -87,10 +107,11 @@ def fetch_peak_highs_since_entry(
         tickers_needed[code] = tk
 
     if not tickers_needed:
-        return {}
+        return {}, {}
 
     ohlcv_map = picker.fetch_ohlcv_batch(sorted(set(tickers_needed.values())), period="1mo", max_workers=4)
     peaks: dict[str, float] = {}
+    latest_map: dict[str, tuple[float, str]] = {}
     for _, r in holdings_df.iterrows():
         code = str(r.get("代號", "")).strip()
         entry_str = str(r.get("進場日", "")).strip()
@@ -98,6 +119,10 @@ def fetch_peak_highs_since_entry(
         df_px = ohlcv_map.get(tk) if tk else None
         if df_px is None or df_px.empty:
             continue
+        last_dt = df_px.index[-1].strftime("%Y-%m-%d")
+        last_cl = float(df_px["Close"].iloc[-1])
+        if np.isfinite(last_cl) and last_cl > 0:
+            latest_map[code] = (last_cl, last_dt)
         try:
             entry_ts = pd.to_datetime(entry_str)
             sub = df_px[df_px.index >= entry_ts]
@@ -107,12 +132,12 @@ def fetch_peak_highs_since_entry(
                     peaks[code] = hi
         except Exception:
             continue
-    return peaks
+    return peaks, latest_map
 
 
 def monitor_active_holdings(
     holdings_path: Path,
-    official_prices: dict[str, tuple[float, str]],
+    official_prices: dict[str, tuple],
     today_tw: datetime.date,
     peak_highs_override: dict[str, float] | None = None,
 ) -> tuple[list[dict], bool]:
@@ -129,11 +154,11 @@ def monitor_active_holdings(
     if df.empty:
         return [], False
 
-    peak_highs = (
-        peak_highs_override
-        if peak_highs_override is not None
-        else fetch_peak_highs_since_entry(df, official_prices)
-    )
+    if peak_highs_override is not None:
+        peak_highs = peak_highs_override
+        yahoo_latest: dict[str, tuple[float, str]] = {}
+    else:
+        peak_highs, yahoo_latest = fetch_holdings_ohlcv_stats(df, official_prices)
 
     records: list[dict] = []
     has_urgent = False
@@ -173,20 +198,38 @@ def monitor_active_holdings(
         tp_px = float(tp_custom) if pd.notna(tp_custom) and float(tp_custom) > 0 else picker.round_tw_tick(cost_px * (1.0 + DEFAULT_TP_PCT))
         sl_px = float(sl_custom) if pd.notna(sl_custom) and float(sl_custom) > 0 else picker.round_tw_tick(cost_px * (1.0 - DEFAULT_SL_PCT))
 
-        # 取得今日最新收盤價（優先官方 API，缺漏時改抓 FinMind）
+        # 多源日期比對取最新收盤價（TWSE/TPEx 官方 vs Yahoo v8 vs FinMind，嚴防 OpenAPI 盤後未換日）
         curr_px = np.nan
+        px_date = ""
+        today_iso = today_tw.strftime("%Y-%m-%d")
+
         if code in official_prices:
-            curr_px, auto_mkt = official_prices[code]
+            tup = official_prices[code]
+            curr_px = float(tup[0])
+            auto_mkt = tup[1]
+            px_date = tup[2] if len(tup) >= 3 else ""
             if not market or market.lower() == "nan":
                 market = auto_mkt
-        else:
+
+        if code in yahoo_latest:
+            y_px, y_dt = yahoo_latest[code]
+            if (not np.isfinite(curr_px)) or (y_dt and (not px_date or y_dt > px_date)):
+                curr_px = float(y_px)
+                px_date = y_dt
+
+        # 若仍缺價或資料日期落後今天（且非單元測試模式），向 FinMind 補查當日收盤價
+        if peak_highs_override is None and ((not np.isfinite(curr_px)) or (px_date < today_iso)):
             fm_rows = picker.fetch_finmind_dataset(
                 "TaiwanStockPrice",
                 code,
                 (today_tw - datetime.timedelta(days=10)).strftime("%Y-%m-%d"),
             )
             if fm_rows:
-                curr_px = float(pd.to_numeric(fm_rows[-1].get("close"), errors="coerce") or np.nan)
+                fm_dt = str(fm_rows[-1].get("date", ""))
+                fm_cl = pd.to_numeric(fm_rows[-1].get("close"), errors="coerce")
+                if pd.notna(fm_cl) and float(fm_cl) > 0 and (not px_date or fm_dt >= px_date):
+                    curr_px = float(fm_cl)
+                    px_date = fm_dt
 
         if not (np.isfinite(curr_px) and curr_px > 0):
             records.append(
@@ -255,6 +298,7 @@ def monitor_active_holdings(
                 "股數": int(round(shares)),
                 "買進均價": round(cost_px, 2),
                 "最新收盤": round(curr_px, 2),
+                "收盤日期": px_date or today_iso,
                 "未實現損益(元)": pnl_twd,
                 "報酬率(%)": ret_pct,
                 "停利點": tp_px,
