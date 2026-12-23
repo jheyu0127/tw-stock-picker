@@ -27,10 +27,18 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 安裝所需套件
+      - name: 快取 Hugging Face Kronos-mini 權重（僅 32 MB）
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: hf-kronos-mini-v1
+
+      - name: 安裝所需套件（含輕量 CPU 版 PyTorch 與 Kronos-mini 依賴）
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install --index-url https://download.pytorch.org/whl/cpu torch || pip install torch
+          pip install -r requirements_kronos.txt
 
       - name: 檢查是否為台股交易日並執行盤前短線雷達
         id: scan

@@ -1,0 +1,5 @@
+# 短線盤前雷達專用 Kronos-mini 輕量 K 線基礎模型相依套件
+# （PyTorch CPU 版於 short_term_radar.yml 單獨安裝並快取，避免拖慢月頻週報與盤後出場監控）
+einops==0.8.1
+huggingface_hub==0.33.1
+safetensors==0.6.2
