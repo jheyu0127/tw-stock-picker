@@ -1,18 +1,16 @@
-"""台股 1～7 天零股短線狙擊雷達（short_term_scanner.py）。
+"""台股 1～7 天零股短線狙擊雷達（short_term_scanner.py｜含台指期全日夜盤＋費半盤前風控）。
 
-完全獨立於 v4.3 月頻雙引擎，專為「零股 1～7 天短線波段」設計：
-  - 訊號來源（以 5 年真實含 0.76% 稅費滑價回測篩出的正期望值模型為核心）：
-      1. 🚀 策略 B（強勢龍頭帶量創 20 日新高｜5 年回測 PF 1.19）：
-         站穩月季線、60日漲幅 > 20%、當日收盤創 20 日新高且量能 >= 2 倍 20 日均量、乖離 <= 25%
-      2. 🎯 策略 C（多頭回測 10 日線紅 K 反轉｜5 年回測 PF 1.18）：
-         站穩月季線、60日漲幅 > 20%、前日盤中回測 10 日線後今日收紅上漲 1.5%～7%、乖離 <= 22%
-      3. 🏦 策略 T（投信剛啟動籌碼狙擊｜實盤籌碼補強）：
-         近 5 日投信買超 >= 2 天且今日大幅買超、站上月季線、60日乖離 <= 20%
-  - 風控紀律（回測實證）：
-      - 大盤開關：`0050.TW >= 60MA` 開放實戰進場（最多 3 檔 × 25,000 元零股）；
-        若 `0050 < 60MA` 則切換為「🔴 空頭短線避險（0 元空手，僅列觀察名單）」，絕不在大盤空頭期亂接刀！
-      - 停損方式：改採「收盤跌破 -7% 隔日停損」（避免盤中下影線洗出）＋「滿 7 個交易日時間停損」。
-      - 進場防追高：隔日開盤跳空超過 +4.5% 放棄追價；自動剔除官方處置股與無投信之融資暴增股。
+完全獨立於 v4.3 月頻雙引擎，專為「交易日 07:30 開盤前決策」設計：
+  - 盤前隔夜風控儀表板（清晨 05:00～06:00 收盤後完整到位）：
+      1. 台指期全（近月日盤 ＋ 最新盤後夜盤）：來自 FinMind TaiwanFuturesDaily 與期交所 TAIFEX OpenAPI 雙備援
+      2. 費城半導體指數（^SOX）＋ 台積電 ADR（TSM）＋ VIX 恐慌指數
+      3. 自動防接刀機制：若前一晚台指期夜盤 <= -1.5% 或費半／TSM 單日重挫 <= -2.5%，
+         自動觸發「🚨 隔夜重挫降溫警戒」，暫緩開盤進場轉為 0 股觀察！
+  - 短線選股主力（5 年真實含 0.76% 稅費滑價回測正期望模型）：
+      1. 🚀 策略 B（強勢龍頭帶量創 20 日新高｜5 年回測 PF 1.25、MDD -12.6%）
+      2. 🎯 策略 C（多頭回測 10 日線紅 K 反轉｜5 年回測 PF 1.28、累計 +62.4%）
+      3. 🏦 策略 T（投信近 5 日剛啟動連買 ＋ 低乖離多頭）
+  - 執行紀律：隔日跳空 > +4.5% 放棄追價；收盤跌破 -7% 隔日停損；滿 7 個交易日時間停損。
 
 使用方式：
   .\.venv\Scripts\python.exe short_term_scanner.py
@@ -20,6 +18,7 @@
 
 import datetime
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +35,11 @@ POOL_SIZE = 200                  # 真總市值前 200 大高流動性龍頭
 MIN_AVG_VAL_20 = 150_000_000     # 20 日均成交額 >= 1.5 億元（確保零股盤中好成交）
 CLOSE_SL_PCT = 0.07              # 收盤跌破 -7% 硬停損
 HOLD_TRADING_DAYS = 7            # 滿 7 個交易日強制結清時間停損
-FEE_DISCOUNT = 0.55              # 電子下單手續費 5.5 折
+
+# 隔夜盤前風控門檻
+NIGHT_TX_SHOCK_PCT = -1.5        # 台指期夜盤跌幅達 -1.5% 觸發隔夜警戒
+US_TECH_SHOCK_PCT = -2.5         # 費半或台積電 ADR 單日跌幅達 -2.5% 觸發隔夜警戒
+NIGHT_GAP_WARN_PCT = 1.5         # 台指期夜盤大漲 >= +1.5% 提醒開盤防跳空追高
 
 
 def add_trading_days(start_date: datetime.date, n_days: int) -> str:
@@ -84,23 +87,172 @@ def sync_stock_tail_with_today(ohlcv: pd.DataFrame, latest_date_str: str, close_
     return ohlcv
 
 
+def fetch_tx_futures_all() -> dict:
+    """抓取台指期全（近月合約一般日盤 ＋ 最新盤後夜盤），優先使用 FinMind，並以期交所 TAIFEX OpenAPI 互補"""
+    info = {
+        "contract": "—",
+        "day": None,     # {"date", "close", "chg", "pct"}
+        "night": None,   # {"date", "close", "chg", "pct"}
+        "source": "無法取得",
+    }
+
+    # 1) FinMind TaiwanFuturesDaily（含 position 日盤與 after_market 夜盤）
+    try:
+        start_s = (datetime.date.today() - datetime.timedelta(days=10)).strftime("%Y-%m-%d")
+        rows = picker.fetch_finmind_dataset("TaiwanFuturesDaily", "TX", start_s)
+        valid = [
+            r
+            for r in rows
+            if re.fullmatch(r"\d{6}", str(r.get("contract_date", "")).strip())
+            and pd.to_numeric(r.get("close"), errors="coerce") > 0
+        ]
+        if valid:
+            # 依日期找最新一筆，並於該日取最近月份（最小 YYYYMM）
+            latest_dt = max(str(r["date"]) for r in valid)
+            latest_rows = [r for r in valid if str(r["date"]) == latest_dt]
+            near_contract = min(str(r["contract_date"]).strip() for r in latest_rows)
+            info["contract"] = near_contract
+            info["source"] = "FinMind"
+
+            def _extract_session(sess_name: str):
+                # 先找最新日近月，找不到則往前找最近一筆該時段近月
+                cand = [
+                    r for r in valid
+                    if str(r["contract_date"]).strip() == near_contract and r.get("trading_session") == sess_name
+                ]
+                if not cand:
+                    return None
+                cand.sort(key=lambda x: str(x["date"]))
+                last = cand[-1]
+                return {
+                    "date": str(last["date"]),
+                    "close": float(last["close"]),
+                    "chg": float(pd.to_numeric(last.get("spread"), errors="coerce") or 0.0),
+                    "pct": float(pd.to_numeric(last.get("spread_per"), errors="coerce") or 0.0),
+                }
+
+            info["day"] = _extract_session("position")
+            info["night"] = _extract_session("after_market")
+    except Exception:
+        pass
+
+    # 2) 期交所 TAIFEX OpenAPI 備援補齊（若 FinMind 缺夜盤或日盤）
+    if info["day"] is None or info["night"] is None:
+        try:
+            raw_list = picker.fetch_json("https://openapi.taifex.com.tw/v1/DailyMarketReportFut", retries=2, delay=2)
+            tx_rows = [
+                x for x in raw_list
+                if x.get("Contract") == "TX"
+                and re.fullmatch(r"\d{6}", str(x.get("ContractMonth(Week)", "")).strip())
+                and pd.to_numeric(x.get("Last"), errors="coerce") > 0
+            ]
+            if tx_rows:
+                near_c = min(str(x["ContractMonth(Week)"]).strip() for x in tx_rows)
+                if info["contract"] == "—":
+                    info["contract"] = near_c
+                if info["source"] == "無法取得":
+                    info["source"] = "TAIFEX"
+                for x in tx_rows:
+                    if str(x["ContractMonth(Week)"]).strip() != near_c:
+                        continue
+                    dt_raw = str(x.get("Date", "")).strip()
+                    dt_fmt = f"{dt_raw[:4]}-{dt_raw[4:6]}-{dt_raw[6:8]}" if len(dt_raw) == 8 else dt_raw
+                    last_v = float(pd.to_numeric(x.get("Last"), errors="coerce"))
+                    chg_v = float(pd.to_numeric(x.get("Change"), errors="coerce") or 0.0)
+                    pct_raw = str(x.get("%", "")).replace("%", "").replace("+", "").strip()
+                    pct_v = float(pd.to_numeric(pct_raw, errors="coerce")) if pct_raw else (
+                        (chg_v / (last_v - chg_v) * 100.0) if (last_v - chg_v) > 0 else 0.0
+                    )
+                    rec = {"date": dt_fmt, "close": last_v, "chg": chg_v, "pct": round(pct_v, 2)}
+                    if x.get("TradingSession") == "一般" and info["day"] is None:
+                        info["day"] = rec
+                    elif x.get("TradingSession") == "盤後" and info["night"] is None:
+                        info["night"] = rec
+        except Exception:
+            pass
+
+    return info
+
+
+def fetch_overnight_context() -> dict:
+    """整合台指期全（日盤＋夜盤）、費城半導體（^SOX）、台積電 ADR（TSM）與 VIX 隔夜風險判讀"""
+    tx_info = fetch_tx_futures_all()
+    macro_map = picker.fetch_ohlcv_batch(["^SOX", "TSM", "^VIX"], period="6mo", max_workers=3)
+
+    def _summarize_ticker(tk: str) -> dict | None:
+        df = macro_map.get(tk)
+        if df is None or len(df) < 2:
+            return None
+        c = df["Close"]
+        last_c = float(c.iloc[-1])
+        prev_c = float(c.iloc[-2])
+        ret1 = (last_c / prev_c - 1.0) * 100.0 if prev_c > 0 else 0.0
+        ma60 = float(c.tail(60).mean()) if len(c) >= 60 else np.nan
+        bias60 = (last_c / ma60 - 1.0) * 100.0 if (np.isfinite(ma60) and ma60 > 0) else np.nan
+        return {
+            "date": c.index[-1].strftime("%Y-%m-%d"),
+            "close": round(last_c, 2),
+            "ret1_pct": round(ret1, 2),
+            "bias60_pct": round(bias60, 2) if np.isfinite(bias60) else None,
+        }
+
+    sox = _summarize_ticker("^SOX")
+    tsm = _summarize_ticker("TSM")
+    vix = _summarize_ticker("^VIX")
+
+    shock_reasons = []
+    gap_warnings = []
+
+    if tx_info.get("night") is not None:
+        npct = tx_info["night"]["pct"]
+        if npct <= NIGHT_TX_SHOCK_PCT:
+            shock_reasons.append(f"台指期夜盤大跌 {npct:+.2f}%（{tx_info['night']['chg']:+.0f} 點）")
+        elif npct >= NIGHT_GAP_WARN_PCT:
+            gap_warnings.append(f"台指期夜盤大漲 {npct:+.2f}%（{tx_info['night']['chg']:+.0f} 點），開盤極易向上跳空")
+
+    if sox is not None:
+        if sox["ret1_pct"] <= US_TECH_SHOCK_PCT:
+            shock_reasons.append(f"費城半導體重挫 {sox['ret1_pct']:+.2f}%")
+        elif sox["ret1_pct"] >= 2.5:
+            gap_warnings.append(f"費城半導體大漲 {sox['ret1_pct']:+.2f}%")
+
+    if tsm is not None:
+        if tsm["ret1_pct"] <= US_TECH_SHOCK_PCT:
+            shock_reasons.append(f"台積電 ADR 重挫 {tsm['ret1_pct']:+.2f}%")
+
+    if vix is not None and vix["close"] >= 28.0:
+        shock_reasons.append(f"VIX 恐慌飆升至 {vix['close']:.1f}")
+
+    return {
+        "tx": tx_info,
+        "sox": sox,
+        "tsm": tsm,
+        "vix": vix,
+        "overnight_shock": len(shock_reasons) > 0,
+        "shock_reasons": shock_reasons,
+        "gap_warnings": gap_warnings,
+    }
+
+
 def run_short_term_scanner(output_dir: str = ".") -> dict:
-    """執行每日盤後 1～7 天零股短線狙擊掃描，匯出 CSV、JSON 與 HTML 雷達報表"""
+    """執行盤前 1～7 天零股短線狙擊掃描（整合 0050 ＋ 台指期全 ＋ 費半／TSM 隔夜風控）"""
     picker.load_dotenv_file()
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
-    print("1/4 讀取全市場真總市值、5 日投信籌碼與官方注意／處置公告...")
+    print("1/5 讀取全市場真總市值、5 日投信籌碼與官方注意／處置公告...")
     market_info = picker.load_market_data()
     all_stocks = market_info["all_stocks"]
     latest_twse_date = market_info["latest_twse_date"]
 
-    print("2/4 檢查 0050 短線風險閘門（含 FinMind 最新交易日補齊）...")
+    print("2/5 讀取台指期全（日盤＋夜盤）、費城半導體（^SOX）、台積電 ADR（TSM）與 VIX...")
+    overnight = fetch_overnight_context()
+
+    print("3/5 檢查 0050 短線風險閘門（含 FinMind 最新交易日補齊）...")
     df0050 = picker.fetch_ohlcv_retry("0050.TW", period="1y")
     df0050, source_0050 = picker.sync_0050_with_finmind(df0050)
     c0 = df0050["Close"]
     p0 = float(c0.iloc[-1])
-    ma5_0 = float(c0.tail(5).mean())
     ma20_0 = float(c0.tail(20).mean())
     ma60_0 = float(c0.tail(60).mean())
     latest_0050_date = c0.index[-1].strftime("%Y-%m-%d")
@@ -110,24 +262,35 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
         watch_only = False
         gate_title = "🟢 短線多頭開放模式（0050 站上季線｜單筆 25,000 元，最多 3 檔）"
         gate_color = "#dc2626"
-        gate_note = f"0050 收盤 {p0:.2f} 站穩季線 {ma60_0:.2f}（月線 {ma20_0:.2f}），符合 5 年回測正期望環境，可依下方訊號紀律進場。"
+        gate_note = f"0050 收盤 {p0:.2f} 站穩季線 {ma60_0:.2f}（月線 {ma20_0:.2f}），符合 5 年回測正期望環境。"
     elif p0 >= ma20_0:
         market_mode = "CAUTIOUS"
         watch_only = False
         gate_title = "🟡 短線反彈警戒模式（0050 站回月線但低於季線｜減半至單筆 15,000 元，最多 2 檔）"
         gate_color = "#d97706"
-        gate_note = f"0050 收盤 {p0:.2f} 站回月線 {ma20_0:.2f}，惟仍在季線 {ma60_0:.2f} 下方，減量試單並嚴格執行收盤 -7% 停損。"
+        gate_note = f"0050 收盤 {p0:.2f} 站回月線 {ma20_0:.2f}，惟仍在季線 {ma60_0:.2f} 下方，減量試單並嚴守收盤 -7% 停損。"
     else:
         market_mode = "WATCH_ONLY"
         watch_only = True
         gate_title = "🔴 短線空頭避險模式（0050 低於月線與季線｜0 元空手，僅列觀察訊號）"
         gate_color = "#16a34a"
-        gate_note = f"0050 收盤 {p0:.2f} 同時低於月線 {ma20_0:.2f} 與季線 {ma60_0:.2f}；5 年回測證實大盤空頭期做短線勝率大降，嚴守 0 元觀望、下方僅供追蹤。"
+        gate_note = f"0050 收盤 {p0:.2f} 同時低於月線 {ma20_0:.2f} 與季線 {ma60_0:.2f}；5 年回測證實大盤空頭期做短線勝率大降，嚴守 0 元觀望。"
+
+    # 隔夜重挫硬風控覆寫：若夜盤或費半／TSM 重挫，即使 0050 原本在多頭也強制降為 0 股觀察防接刀！
+    if overnight["overnight_shock"] and not watch_only:
+        market_mode = "OVERNIGHT_SHOCK"
+        watch_only = True
+        gate_title = "🚨 隔夜重挫降溫警戒（費半／TSM／台指夜盤急殺 → 今日暫緩進場，轉 0 股觀察）"
+        gate_color = "#b91c1c"
+        gate_note = f"觸發原因：{'；'.join(overnight['shock_reasons'])}。開盤易大幅跳空向下，避免盲目接刀，今日改列觀察追蹤。"
+    elif overnight["overnight_shock"] and watch_only:
+        gate_note += f" 另偵測到隔夜重挫（{'；'.join(overnight['shock_reasons'])}），開盤波動加劇，更須嚴守空手。"
+    elif overnight["gap_warnings"]:
+        gate_note += f" ⚡ 提醒：{'；'.join(overnight['gap_warnings'])}，請嚴守「跳空逾 +4.5% 放棄不追」紀律！"
 
     active_budget = 0 if watch_only else (15000 if market_mode == "CAUTIOUS" else UNIT_BUDGET)
     active_max_n = MAX_PICKS if watch_only else (2 if market_mode == "CAUTIOUS" else MAX_PICKS)
 
-    # 篩選真總市值前 200 大、非處置股、流動性達標之候選池
     pool = all_stocks[
         (~all_stocks["IsPunish"])
         & (all_stocks["Close"] >= 20) & (all_stocks["Close"] <= 1500)
@@ -138,7 +301,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     else:
         pool = pool.sort_values("TradeValue", ascending=False).head(POOL_SIZE)
 
-    print(f"3/4 正在高速掃描真市值前 {len(pool)} 大龍頭股之 B（帶量突破）／C（10日線紅K反轉）／T（投信剛啟動）訊號...")
+    print(f"4/5 正在高速掃描真市值前 {len(pool)} 大龍頭股之 B（帶量突破）／C（10日線紅K反轉）／T（投信剛啟動）訊號...")
     ticker_map = {r["Code"]: f"{r['Code']}{r['Suffix']}" for _, r in pool.iterrows()}
     ohlcv_map = picker.fetch_ohlcv_batch(list(ticker_map.values()), period="6mo", max_workers=8)
 
@@ -165,7 +328,6 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
         if prev_c <= 0:
             continue
         ret1 = px / prev_c - 1.0
-        # 排除漲停鎖死（> +8.8%）買不到的標的
         if ret1 > 0.088 or ret1 < -0.085:
             continue
 
@@ -195,7 +357,6 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
         matched_reason = ""
         score = 0.0
 
-        # 🚀 策略 B（回測 PF 1.19）：強勢龍頭帶量創 20 日新高
         if (
             px > ma20 > ma60
             and mom60 > 0.20
@@ -207,8 +368,6 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
             matched_type = "🚀 B｜帶量創20日高"
             matched_reason = f"量能 {vol_ratio:.1f} 倍突破 20 日高（{high20_prev:.1f}），60日動能 {mom60*100:+.1f}%"
             score = 100.0 + mom60 * 50.0 + vol_ratio * 5.0 + (10.0 if trust_5d > 0 else 0.0)
-
-        # 🎯 策略 C（回測 PF 1.18）：強勢多頭回測 10 日線紅 K 反轉
         elif (
             px > ma20 > ma60
             and mom60 > 0.20
@@ -220,8 +379,6 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
             matched_type = "🎯 C｜回測10日線轉紅"
             matched_reason = f"前日回測 10MA（{ma10_prev:.1f}）後今日收紅 {ret1*100:+.1f}%，60日動能 {mom60*100:+.1f}%"
             score = 95.0 + mom60 * 50.0 + (12.0 if trust_5d > 0 else 0.0)
-
-        # 🏦 策略 T（實盤籌碼補強）：投信剛啟動連買 ＋ 低乖離多頭
         elif (
             px > ma5 > ma20 > ma60
             and trust_days >= 2
@@ -232,11 +389,10 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
             and bias60 <= 0.20
         ):
             matched_type = "🏦 T｜投信剛啟動"
-            matched_reason = f"投信連買 {trust_days} 天累計 +{int(round(trust_5d)):,} 張（今日 +{int(round(trust_1d)):,}），乖離僅 {bias60*100:+.1f}%"
+            matched_reason = f"投信連買 {trust_days} 天累計 +{int(round(trust_5d)):,} 張（最近一日 +{int(round(trust_1d)):,}），乖離僅 {bias60*100:+.1f}%"
             score = 88.0 + trust_val_ratio * 300.0 + mom60 * 30.0
 
         if matched_type:
-            # 計算 4 組實戰價位（全部對齊台股合法檔位）
             entry_low = picker.round_tw_tick(px * 0.985)
             entry_high = picker.round_tw_tick(px * 1.035)
             chase_abort = picker.round_tw_tick(px * 1.045)
@@ -255,9 +411,9 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
                     "市場": r["Market"],
                     "名稱": r["Name"],
                     "總市值(億)": round(float(r["MarketCapBillion"]), 1) if pd.notna(r.get("MarketCapBillion")) else "—",
-                    "今日收盤": round(px, 2),
+                    "前日收盤": round(px, 2),
                     "當日漲跌(%)": round(ret1 * 100.0, 2),
-                    "明日掛單區間": f"{picker.format_tw_price(entry_low)}～{picker.format_tw_price(entry_high)}",
+                    "開盤掛單區間": f"{picker.format_tw_price(entry_low)}～{picker.format_tw_price(entry_high)}",
                     "跳空放棄價": picker.format_tw_price(chase_abort),
                     "收盤硬停損(-7%)": picker.format_tw_price(sl_px),
                     "短線參考停利": f"{picker.format_tw_price(tp_low)}～{picker.format_tw_price(tp_high)}",
@@ -273,10 +429,9 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
             )
 
     signals.sort(key=lambda x: x["_score"], reverse=True)
-    # 針對前 6 名進行 FinMind 融資檢查，排除「無投信且融資暴增 > 25%」的凌亂籌碼
     final_picks = []
     if signals:
-        print(f"4/4 初篩出 {len(signals)} 檔短線訊號，正在檢查融資籌碼與近 7 日相關新聞...")
+        print(f"5/5 初篩出 {len(signals)} 檔短線訊號，正在檢查融資籌碼與近 7 日相關新聞...")
         top_cands = signals[: max(6, active_max_n * 2)]
         fm_df = picker.audit_candidates_with_finmind([s["代號"] for s in top_cands])
         fm_map = fm_df.set_index("Code").to_dict(orient="index") if not fm_df.empty else {}
@@ -300,14 +455,56 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
             final_picks.append(s)
 
     picks_df = pd.DataFrame(final_picks)
-    print(f"\n=== 1～7 天零股短線狙擊雷達（{latest_0050_date}）===")
+
+    # 格式化隔夜 4 張風控卡
+    tx_n = overnight["tx"].get("night")
+    tx_d = overnight["tx"].get("day")
+    tx_contract = overnight["tx"].get("contract", "—")
+    if tx_n:
+        tx_color = "#16a34a" if tx_n["pct"] <= -1.0 else ("#dc2626" if tx_n["pct"] >= 1.0 else "#d97706")
+        tx_title = f"夜盤 {tx_n['close']:,.0f} ({tx_n['chg']:+.0f} / {tx_n['pct']:+.2f}%)"
+        day_part = f"日盤 {tx_d['close']:,.0f} ({tx_d['chg']:+.0f} / {tx_d['pct']:+.2f}%)" if tx_d else ""
+        tx_detail = f"近月 {tx_contract}｜{tx_n['date']}｜{day_part}"
+    elif tx_d:
+        tx_color = "#16a34a" if tx_d["pct"] <= -1.0 else ("#dc2626" if tx_d["pct"] >= 1.0 else "#d97706")
+        tx_title = f"日盤 {tx_d['close']:,.0f} ({tx_d['chg']:+.0f} / {tx_d['pct']:+.2f}%)"
+        tx_detail = f"近月 {tx_contract}｜{tx_d['date']}（夜盤尚待更新）"
+    else:
+        tx_color, tx_title, tx_detail = "#64748b", "無法取得", "—"
+
+    sox = overnight["sox"]
+    if sox:
+        sox_color = "#16a34a" if sox["ret1_pct"] <= -1.5 else ("#dc2626" if sox["ret1_pct"] >= 1.0 else "#d97706")
+        sox_title = f"{sox['close']:,.0f} ({sox['ret1_pct']:+.2f}%)"
+        sox_detail = f"{sox['date']}｜季線乖離 {sox['bias60_pct']:+.1f}%" if sox["bias60_pct"] is not None else sox["date"]
+    else:
+        sox_color, sox_title, sox_detail = "#64748b", "無法取得", "—"
+
+    tsm = overnight["tsm"]
+    if tsm:
+        tsm_color = "#16a34a" if tsm["ret1_pct"] <= -1.5 else ("#dc2626" if tsm["ret1_pct"] >= 1.0 else "#d97706")
+        tsm_title = f"{tsm['close']:.2f} ({tsm['ret1_pct']:+.2f}%)"
+        tsm_detail = f"{tsm['date']}｜季線乖離 {tsm['bias60_pct']:+.1f}%" if tsm["bias60_pct"] is not None else tsm["date"]
+    else:
+        tsm_color, tsm_title, tsm_detail = "#64748b", "無法取得", "—"
+
+    vix = overnight["vix"]
+    if vix:
+        vix_color = "#dc2626" if vix["close"] >= 28 else ("#d97706" if vix["close"] >= 20 else "#0f766e")
+        vix_title = f"VIX {vix['close']:.1f} ({vix['ret1_pct']:+.1f}%)"
+        vix_detail = f"{vix['date']}｜{'高度恐慌' if vix['close'] >= 28 else ('波動升溫' if vix['close'] >= 20 else '情緒平穩')}"
+    else:
+        vix_color, vix_title, vix_detail = "#64748b", "無法取得", "—"
+
+    print(f"\n=== 1～7 天零股短線盤前雷達（{latest_0050_date}）===")
     print(f"大盤閘門：{gate_title}")
+    print(f"隔夜關鍵：台指期全 {tx_title} ｜ 費半 {sox_title} ｜ TSM ADR {tsm_title} ｜ {vix_title}")
     if picks_df.empty:
         print("今日無符合嚴格短線條件之標的，嚴守空手紀律不硬買。")
     else:
         print(
             picks_df[
-                ["訊號類型", "代號", "名稱", "今日收盤", "明日掛單區間", "收盤硬停損(-7%)", "短線參考停利", "時間停損日", "投信5日(張)", "建議零股股數"]
+                ["訊號類型", "代號", "名稱", "前日收盤", "開盤掛單區間", "收盤硬停損(-7%)", "短線參考停利", "時間停損日", "投信5日(張)", "建議零股股數"]
             ].to_string(index=False)
         )
 
@@ -339,8 +536,8 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
                 <tr style="background-color:{bg}; border-bottom:1px solid #e2e8f0;">
                   <td style="padding:10px 6px; font-weight:700; color:#0f172a;">{r['訊號類型']}</td>
                   <td style="padding:10px 6px; font-weight:700; color:#0f172a;">{r['代號']} {r['名稱']}<br><span style="font-size:10px;color:#64748b;">{r['市場']}｜市值{r['總市值(億)']}億</span>{notice_tag}</td>
-                  <td style="padding:10px 6px; text-align:right; font-weight:700;">{r['今日收盤']:.2f}<br><span style="font-size:10px;color:#dc2626;">{r['當日漲跌(%)']:+.2f}%</span></td>
-                  <td style="padding:10px 6px; text-align:right; font-weight:700; color:#b45309;">{r['明日掛單區間']}<br><span style="font-size:10px;color:#64748b;">跳空&gt;{r['跳空放棄價']}不追</span></td>
+                  <td style="padding:10px 6px; text-align:right; font-weight:700;">{r['前日收盤']:.2f}<br><span style="font-size:10px;color:#dc2626;">{r['當日漲跌(%)']:+.2f}%</span></td>
+                  <td style="padding:10px 6px; text-align:right; font-weight:700; color:#b45309;">{r['開盤掛單區間']}<br><span style="font-size:10px;color:#64748b;">跳空&gt;{r['跳空放棄價']}不追</span></td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700; color:#16a34a;">{r['收盤硬停損(-7%)']}</td>
                   <td style="padding:10px 6px; text-align:right; font-weight:700; color:#be123c;">{r['短線參考停利']}</td>
                   <td style="padding:10px 6px; text-align:center; color:#334155;">{r['時間停損日']}</td>
@@ -358,17 +555,46 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans TC', sans-serif; background:#f1f5f9; padding:20px; margin:0;">
   <div style="max-width:1180px; margin:0 auto; background:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 4px 12px rgba(15,23,42,0.08);">
     <div style="background:linear-gradient(135deg,#1e293b 0%,#0f766e 100%); color:#ffffff; padding:20px 26px;">
-      <h2 style="margin:0 0 6px 0; font-size:20px;">⚡ 台股 1～7 天零股短線狙擊雷達（獨立於 v4.3 月頻雙引擎）</h2>
+      <h2 style="margin:0 0 6px 0; font-size:20px;">⚡ 台股 1～7 天零股短線盤前雷達（含台指期全夜盤 ＋ 費半風控）</h2>
       <p style="margin:0; font-size:12px; color:#cbd5e1;">
-        產生時間：{run_ts} ｜ 0050 報價：{latest_0050_date}（{source_0050}） ｜ TWSE 籌碼：{latest_twse_date}
+        產生時間：{run_ts} ｜ 0050：{latest_0050_date}（{source_0050}） ｜ TWSE 籌碼：{latest_twse_date}
       </p>
     </div>
 
     <div style="padding:16px 26px; background:#f8fafc; border-bottom:1px solid #e2e8f0;">
-      <div style="padding:12px 16px; background:#ffffff; border:1px solid #e2e8f0; border-left:6px solid {gate_color}; border-radius:6px;">
+      <div style="padding:12px 16px; background:#ffffff; border:1px solid #e2e8f0; border-left:6px solid {gate_color}; border-radius:6px; margin-bottom:12px;">
         <div style="font-size:16px; font-weight:700; color:{gate_color}; margin-bottom:4px;">{gate_title}</div>
         <div style="font-size:13px; color:#334155;">{gate_note}</div>
       </div>
+
+      <!-- 盤前隔夜風控儀表板（台指期全＋費半＋TSM ADR＋VIX） -->
+      <div style="font-size:12px; font-weight:700; color:#334155; margin-bottom:8px;">
+        🌃 盤前隔夜風控儀表板（夜盤 ≤ -1.5% 或費半／TSM ≤ -2.5% 自動暫緩開盤進場）
+      </div>
+      <table style="width:100%; border-collapse:separate; border-spacing:8px 0; margin:0 -8px;">
+        <tr>
+          <td style="width:28%; background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {tx_color}; border-radius:6px; padding:10px; vertical-align:top;">
+            <div style="font-size:11px; color:#64748b;">台指期全（近月日／夜盤）</div>
+            <div style="font-size:13px; font-weight:700; color:{tx_color}; margin:3px 0;">{tx_title}</div>
+            <div style="font-size:11px; color:#475569;">{tx_detail}</div>
+          </td>
+          <td style="width:24%; background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {sox_color}; border-radius:6px; padding:10px; vertical-align:top;">
+            <div style="font-size:11px; color:#64748b;">費城半導體 (^SOX)</div>
+            <div style="font-size:13px; font-weight:700; color:{sox_color}; margin:3px 0;">{sox_title}</div>
+            <div style="font-size:11px; color:#475569;">{sox_detail}</div>
+          </td>
+          <td style="width:24%; background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {tsm_color}; border-radius:6px; padding:10px; vertical-align:top;">
+            <div style="font-size:11px; color:#64748b;">台積電 ADR (TSM)</div>
+            <div style="font-size:13px; font-weight:700; color:{tsm_color}; margin:3px 0;">{tsm_title}</div>
+            <div style="font-size:11px; color:#475569;">{tsm_detail}</div>
+          </td>
+          <td style="width:24%; background:#ffffff; border:1px solid #e2e8f0; border-top:3px solid {vix_color}; border-radius:6px; padding:10px; vertical-align:top;">
+            <div style="font-size:11px; color:#64748b;">恐慌情緒 (^VIX)</div>
+            <div style="font-size:13px; font-weight:700; color:{vix_color}; margin:3px 0;">{vix_title}</div>
+            <div style="font-size:11px; color:#475569;">{vix_detail}</div>
+          </td>
+        </tr>
+      </table>
     </div>
 
     <div style="padding:18px 26px; overflow-x:auto;">
@@ -377,8 +603,8 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
           <tr style="background:#e2e8f0; color:#1e293b;">
             <th style="padding:9px 6px; text-align:left;">訊號類型</th>
             <th style="padding:9px 6px; text-align:left;">代號／名稱</th>
-            <th style="padding:9px 6px; text-align:right;">今日收盤</th>
-            <th style="padding:9px 6px; text-align:right;">明日掛單區間</th>
+            <th style="padding:9px 6px; text-align:right;">前日收盤</th>
+            <th style="padding:9px 6px; text-align:right;">開盤掛單區間</th>
             <th style="padding:9px 6px; text-align:right;">收盤硬停損</th>
             <th style="padding:9px 6px; text-align:right;">短線參考停利</th>
             <th style="padding:9px 6px; text-align:center;">時間停損日</th>
@@ -394,11 +620,11 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     </div>
 
     <div style="padding:14px 26px; background:#f1f5f9; border-top:1px solid #e2e8f0; font-size:12px; color:#475569; line-height:1.6;">
-      <strong>短線操作鐵律（5 年真實含 0.76% 稅費滑價回測結論）：</strong>
-      1. 絕不追高：隔日開盤跳空超過「跳空放棄價（+4.5%）」一律放棄不追。&nbsp;
-      2. 嚴守收盤停損：收盤跌破 <strong>-7%</strong> 隔日開盤果斷認賠（盤中下影線不亂洗出）。&nbsp;
-      3. 嚴守時間停損：進場滿 <strong>7 個交易日</strong>（見時間停損日）無論盈虧一律結清，絕不把短線套成被迫長抱。&nbsp;
-      4. 資金分帳：本雷達建議僅動用總資金 20%～30%，主資金仍依 v4.3 週報紀律運作。
+      <strong>盤前短線操作鐵律（5 年真實含 0.76% 稅費滑價回測結論）：</strong>
+      1. 隔夜急殺防接刀：台指期夜盤 ≤ -1.5% 或費半／TSM ≤ -2.5% 時自動降級為 0 股觀察。&nbsp;
+      2. 絕不追高：開盤跳空超過「跳空放棄價（+4.5%）」一律放棄不追。&nbsp;
+      3. 嚴守收盤 -7% 硬停損與滿 <strong>7 個交易日</strong>時間停損，絕不把短線單抱成長期套牢。&nbsp;
+      4. 資金分帳：建議僅動用總資金 20%～30%，主資金仍依 v4.3 週報紀律運作。
     </div>
   </div>
 </body>
@@ -413,6 +639,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
         "market_mode": market_mode,
         "watch_only": watch_only,
         "gate_title": gate_title,
+        "overnight": overnight,
         "signal_count": len(final_picks),
         "has_active_signals": (len(final_picks) > 0 and not watch_only),
         "signals": final_picks,

@@ -1,9 +1,10 @@
-name: Daily Short-Term (1-7 Days) Stock Radar
+name: Daily Short-Term (1-7 Days) Pre-Open Stock Radar
 
 on:
   schedule:
-    # UTC 週一至週五 07:10 ＝ 台灣時間（UTC+8）週一至週五下午 15:10（盤後資料與三大法人更新後）
-    - cron: '10 7 * * 1-5'
+    # UTC 週日至週四 23:30 ＝ 台灣時間（UTC+8）週一至週五早上 07:30
+    # 此時台股昨日價量/法人/注意處置/融資、清晨 05:00 台指期夜盤與美股費半/TSM 皆已全數收盤到位
+    - cron: '30 23 * * 0-4'
   workflow_dispatch:
 
 jobs:
@@ -28,7 +29,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: 執行 1～7 天零股短線狙擊雷達
+      - name: 執行 1～7 天零股短線盤前雷達（含台指期夜盤＋費半風控）
         id: scan
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
@@ -39,7 +40,7 @@ jobs:
           SIG_CNT=$(python -c "import json; d=json.load(open('short_term_summary.json', encoding='utf-8')); print(d.get('signal_count', 0))")
           echo "signal_count=$SIG_CNT" >> "$GITHUB_OUTPUT"
 
-      - name: 有有效短線訊號（或手動觸發）才寄送雷達信件
+      - name: 有有效短線訊號（或手動觸發）才寄送盤前雷達信件
         if: steps.scan.outputs.should_send == 'true'
         uses: dawidd6/action-send-mail@v3
         with:
@@ -48,7 +49,7 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "【台股1-7天短線雷達 ${{ steps.tw_date.outputs.today }}】精選 ${{ steps.scan.outputs.signal_count }} 檔訊號"
+          subject: "【台股1-7天盤前短線雷達 ${{ steps.tw_date.outputs.today }}】精選 ${{ steps.scan.outputs.signal_count }} 檔（含台指夜盤+費半風控）"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Short-Term Radar <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://short_term_report.html
