@@ -126,19 +126,30 @@ def filter_relevant_news(code: str, name: str, raw_news: list[dict]) -> list[dic
     return cleaned[:3]
 
 
-def sync_stock_tail_with_today(ohlcv: pd.DataFrame, latest_date_str: str, close_px: float, trade_vol: float) -> pd.DataFrame:
-    """若證交所／櫃買中心最新交易日比 Yahoo 晚，直接將最新收盤價補上尾端（零額外 API 消耗）"""
-    if ohlcv is None or ohlcv.empty or latest_date_str == "未知":
+def sync_stock_tail_with_today(
+    ohlcv: pd.DataFrame,
+    quote_date_str: str,
+    close_px: float,
+    trade_vol: float,
+    open_px: float = np.nan,
+    high_px: float = np.nan,
+    low_px: float = np.nan,
+) -> pd.DataFrame:
+    """若證交所／櫃買中心最新真實收盤日比 Yahoo 晚（或同日需校正），以官方完整 OHLCV 補齊尾端"""
+    if ohlcv is None or ohlcv.empty or not quote_date_str or quote_date_str == "未知":
         return ohlcv
     try:
-        tw_dt = pd.to_datetime(latest_date_str)
+        tw_dt = pd.to_datetime(quote_date_str)
         last_dt = pd.to_datetime(ohlcv.index.max())
         if tw_dt > last_dt and np.isfinite(close_px) and close_px > 0:
+            op = float(open_px) if (np.isfinite(open_px) and open_px > 0) else close_px
+            hi = float(high_px) if (np.isfinite(high_px) and high_px > 0) else max(op, close_px)
+            lo = float(low_px) if (np.isfinite(low_px) and low_px > 0) else min(op, close_px)
             add = pd.DataFrame(
                 {
-                    "Open": [close_px],
-                    "High": [close_px],
-                    "Low": [close_px],
+                    "Open": [op],
+                    "High": [hi],
+                    "Low": [lo],
                     "Close": [close_px],
                     "Volume": [trade_vol if np.isfinite(trade_vol) else 0.0],
                 },
@@ -380,7 +391,16 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
         df = ohlcv_map.get(tk)
         if df is None or len(df) < 65:
             continue
-        df = sync_stock_tail_with_today(df, latest_twse_date, float(r["Close"]), float(r["TradeVolume"]))
+        q_dt = str(r.get("QuoteDate", "") or latest_twse_date)
+        df = sync_stock_tail_with_today(
+            df,
+            q_dt,
+            float(r["Close"]),
+            float(r["TradeVolume"]),
+            open_px=float(r["Open"]) if pd.notna(r.get("Open")) else np.nan,
+            high_px=float(r["High"]) if pd.notna(r.get("High")) else np.nan,
+            low_px=float(r["Low"]) if pd.notna(r.get("Low")) else np.nan,
+        )
         if len(df) < 65:
             continue
 

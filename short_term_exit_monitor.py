@@ -59,16 +59,15 @@ def _roc_to_iso(raw: str) -> str:
 
 
 def fetch_latest_official_closes() -> dict[str, tuple[float, str, str]]:
-    """一次取得上市（TWSE）與上櫃（TPEx）官方收盤價對照表 {code: (close, market, date_str)}"""
+    """一次取得上市（TWSE MI_INDEX 即時優先）與上櫃（TPEx）官方收盤價對照表 {code: (close, market, date_str)}"""
     prices: dict[str, tuple[float, str, str]] = {}
     try:
-        rows_l = picker.fetch_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", retries=2, delay=2)
-        for r in rows_l:
+        twse_df, twse_dt, _ = picker.fetch_twse_latest_daily_quotes()
+        for _, r in twse_df.iterrows():
             code = str(r.get("Code", "")).strip()
-            px = pd.to_numeric(str(r.get("ClosingPrice", "")).replace(",", ""), errors="coerce")
-            dt_s = _roc_to_iso(r.get("Date", ""))
-            if code and pd.notna(px) and float(px) > 0:
-                prices[code] = (float(px), "上市", dt_s)
+            px = float(r.get("Close", 0.0))
+            if code and np.isfinite(px) and px > 0:
+                prices[code] = (px, "上市", twse_dt)
     except Exception as e:
         print(f"警告：TWSE 最新收盤價取得失敗 -> {e}")
 

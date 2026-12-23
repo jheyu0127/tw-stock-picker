@@ -817,34 +817,119 @@ def audit_candidates_with_finmind(codes: list[str]) -> pd.DataFrame:
     return pd.DataFrame(results) if results else pd.DataFrame(columns=["Code"])
 
 
+def _roc_to_iso_date(raw: str) -> str:
+    """將民國 6～7 碼日期（如 '1151223'）轉為 'YYYY-MM-DD'"""
+    s = re.sub(r"\D", "", str(raw or "").strip())
+    if len(s) not in (6, 7):
+        return ""
+    try:
+        return datetime.date(int(s[:-4]) + 1911, int(s[-4:-2]), int(s[-2:])).strftime("%Y-%m-%d")
+    except Exception:
+        return ""
+
+
+def fetch_twse_latest_daily_quotes() -> tuple[pd.DataFrame, str, str]:
+    """取得最新當日上市（TWSE）全市場收盤行情（優先即時盤後 MI_INDEX，自動與 OpenAPI 比對日期取最新）。
+
+    背景：openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL 常延遲至傍晚才換日，
+    而 www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX 於交易日 14:30 後即提供當日完整 OHLCV。
+    """
+    rwd_df = pd.DataFrame()
+    rwd_date = ""
+    try:
+        j = fetch_json("https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?type=ALLBUT0999&response=json", retries=2, delay=2)
+        if isinstance(j, dict) and j.get("stat") == "OK":
+            raw_dt = str(j.get("date", "")).strip()
+            if len(raw_dt) == 8 and raw_dt.isdigit():
+                rwd_date = f"{raw_dt[:4]}-{raw_dt[4:6]}-{raw_dt[6:8]}"
+            target_tbl = None
+            for tbl in j.get("tables", []):
+                title = str(tbl.get("title", ""))
+                fields = tbl.get("fields", [])
+                if "每日收盤行情" in title and "證券代號" in fields and "收盤價" in fields:
+                    target_tbl = tbl
+                    break
+            if target_tbl and target_tbl.get("data"):
+                raw_df = pd.DataFrame(target_tbl["data"], columns=target_tbl["fields"])
+                sign_s = raw_df["漲跌(+/-)"].astype(str) if "漲跌(+/-)" in raw_df.columns else pd.Series("", index=raw_df.index)
+                diff_s = to_num(raw_df["漲跌價差"]) if "漲跌價差" in raw_df.columns else pd.Series(np.nan, index=raw_df.index)
+                signed_chg = np.where(sign_s.str.contains("-"), -diff_s.abs(), np.where(sign_s.str.contains(r"\+"), diff_s.abs(), diff_s))
+                rwd_df = pd.DataFrame(
+                    {
+                        "Code": raw_df["證券代號"].astype(str).str.strip(),
+                        "Name": raw_df["證券名稱"].astype(str).str.strip(),
+                        "Open": to_num(raw_df["開盤價"]) if "開盤價" in raw_df.columns else np.nan,
+                        "High": to_num(raw_df["最高價"]) if "最高價" in raw_df.columns else np.nan,
+                        "Low": to_num(raw_df["最低價"]) if "最低價" in raw_df.columns else np.nan,
+                        "Close": to_num(raw_df["收盤價"]),
+                        "TradeVolume": to_num(raw_df["成交股數"]),
+                        "TradeValue": to_num(raw_df["成交金額"]),
+                        "Change": pd.Series(signed_chg, index=raw_df.index, dtype=float),
+                        "QuoteDate": rwd_date,
+                    }
+                ).drop_duplicates(subset=["Code"])
+                rwd_df = rwd_df[rwd_df["Close"].notna() & (rwd_df["Close"] > 0)].copy()
+    except Exception as e:
+        print(f"提示：TWSE RWD MI_INDEX 讀取失敗，將改用 OpenAPI 備援 -> {e}")
+
+    # 若 RWD MI_INDEX 已成功取得當日完整行情且日期 >= 今日或正常非空，仍檢查是否需 OpenAPI 備援
+    today_tw_iso = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)).strftime("%Y-%m-%d")
+    if not rwd_df.empty and rwd_date >= today_tw_iso:
+        return rwd_df, rwd_date, "TWSE_MI_INDEX"
+
+    # 若還沒到今日（例如週末、盤前或 MI_INDEX 暫時維護），一併比對 OpenAPI 日期取較新者
+    oa_df = pd.DataFrame()
+    oa_date = ""
+    try:
+        rows_oa = fetch_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", retries=2, delay=2)
+        if isinstance(rows_oa, list) and rows_oa:
+            oa_date = _roc_to_iso_date(rows_oa[0].get("Date", ""))
+            df_oa = pd.DataFrame(rows_oa)
+            tv_col = find_col_optional(df_oa, ["TradeValue"])
+            chg_col = find_col_optional(df_oa, ["Change"])
+            op_col = find_col_optional(df_oa, ["OpeningPrice"])
+            hi_col = find_col_optional(df_oa, ["HighestPrice"])
+            lo_col = find_col_optional(df_oa, ["LowestPrice"])
+            oa_df = pd.DataFrame(
+                {
+                    "Code": df_oa["Code"].astype(str).str.strip(),
+                    "Name": df_oa["Name"].astype(str).str.strip(),
+                    "Open": to_num(df_oa[op_col]) if op_col else np.nan,
+                    "High": to_num(df_oa[hi_col]) if hi_col else np.nan,
+                    "Low": to_num(df_oa[lo_col]) if lo_col else np.nan,
+                    "Close": to_num(df_oa["ClosingPrice"]),
+                    "TradeVolume": to_num(df_oa["TradeVolume"]),
+                    "TradeValue": to_num(df_oa[tv_col]) if tv_col else np.nan,
+                    "Change": to_num(df_oa[chg_col]) if chg_col else np.nan,
+                    "QuoteDate": oa_date,
+                }
+            ).drop_duplicates(subset=["Code"])
+            oa_df = oa_df[oa_df["Close"].notna() & (oa_df["Close"] > 0)].copy()
+    except Exception as e:
+        print(f"警告：TWSE OpenAPI STOCK_DAY_ALL 讀取失敗 -> {e}")
+
+    if not rwd_df.empty and (oa_df.empty or rwd_date >= oa_date):
+        return rwd_df, rwd_date, "TWSE_MI_INDEX"
+    if not oa_df.empty:
+        return oa_df, oa_date, "TWSE_OPENAPI"
+    raise RuntimeError("無法從 TWSE MI_INDEX 或 OpenAPI 取得上市收盤行情。")
+
+
 # ==========================================
 # 5. 讀取上市（TWSE）與上櫃（TPEx）全市場資料
 # ==========================================
 def load_market_data() -> dict:
     """整合上市與上櫃全市場價量、真總市值、估值、營收、近 5 日投信籌碼與官方警示"""
-    print("1/5 正在讀取上市（TWSE）全市場股價、真總市值、估值、營收與近 5 日投信資料...")
+    print("1/5 正在讀取上市（TWSE）全市場即時收盤行情（MI_INDEX 優先）、真總市值、估值、營收與近 5 日投信資料...")
     twse_base = "https://openapi.twse.com.tw/v1"
 
-    df_twse_p = pd.DataFrame(fetch_json(f"{twse_base}/exchangeReport/STOCK_DAY_ALL"))
+    twse_q, twse_quote_date, twse_quote_src = fetch_twse_latest_daily_quotes()
     df_twse_v = pd.DataFrame(fetch_json(f"{twse_base}/exchangeReport/BWIBBU_ALL"))
     df_twse_r = pd.DataFrame(fetch_json(f"{twse_base}/opendata/t187ap05_L"))
 
-    tv_col = find_col_optional(df_twse_p, ["TradeValue"])
-    chg_col = find_col_optional(df_twse_p, ["Change"])
-
-    twse_p = pd.DataFrame(
-        {
-            "Code": df_twse_p["Code"].astype(str).str.strip(),
-            "Name": df_twse_p["Name"].astype(str).str.strip(),
-            "Close": to_num(df_twse_p["ClosingPrice"]),
-            "TradeVolume": to_num(df_twse_p["TradeVolume"]),
-            "TradeValue": to_num(df_twse_p[tv_col]) if tv_col else np.nan,
-            "Change": to_num(df_twse_p[chg_col]) if chg_col else np.nan,
-            "Market": "上市",
-            "Suffix": ".TW",
-        }
-    ).drop_duplicates(subset=["Code"])
-
+    twse_p = twse_q.copy()
+    twse_p["Market"] = "上市"
+    twse_p["Suffix"] = ".TW"
     twse_p = twse_p[twse_p["Code"].str.fullmatch(r"\d{4}", na=False)]
     twse_p["TradeValue"] = twse_p["TradeValue"].fillna(twse_p["Close"] * twse_p["TradeVolume"])
 
@@ -882,15 +967,24 @@ def load_market_data() -> dict:
 
         tp_val_col = find_col_optional(df_tpex_p, ["TransactionAmount", "TradeValue"])
         tp_chg_col = find_col_optional(df_tpex_p, ["Change"])
+        tp_op_col = find_col_optional(df_tpex_p, ["Open", "OpeningPrice"])
+        tp_hi_col = find_col_optional(df_tpex_p, ["High", "HighestPrice"])
+        tp_lo_col = find_col_optional(df_tpex_p, ["Low", "LowestPrice"])
+        tp_dt_col = find_col_optional(df_tpex_p, ["Date"])
+        tpex_quote_date = _roc_to_iso_date(df_tpex_p[tp_dt_col].iloc[0]) if (tp_dt_col and not df_tpex_p.empty) else ""
 
         tpex_p = pd.DataFrame(
             {
                 "Code": df_tpex_p[find_col(df_tpex_p, ["SecuritiesCompanyCode", "Code"])].astype(str).str.strip(),
                 "Name": df_tpex_p[find_col(df_tpex_p, ["CompanyName", "Name"])].astype(str).str.strip(),
+                "Open": to_num(df_tpex_p[tp_op_col]) if tp_op_col else np.nan,
+                "High": to_num(df_tpex_p[tp_hi_col]) if tp_hi_col else np.nan,
+                "Low": to_num(df_tpex_p[tp_lo_col]) if tp_lo_col else np.nan,
                 "Close": to_num(df_tpex_p[find_col(df_tpex_p, ["Close", "ClosingPrice"])]),
                 "TradeVolume": to_num(df_tpex_p[find_col(df_tpex_p, ["TradingShares", "TradeVolume"])]),
                 "TradeValue": to_num(df_tpex_p[tp_val_col]) if tp_val_col else np.nan,
                 "Change": to_num(df_tpex_p[tp_chg_col]) if tp_chg_col else np.nan,
+                "QuoteDate": tpex_quote_date,
                 "Market": "上櫃",
                 "Suffix": ".TWO",
             }
