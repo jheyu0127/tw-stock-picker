@@ -1054,6 +1054,7 @@ def load_market_data() -> dict:
 
     return {
         "all_stocks": all_stocks,
+        "twse_raw_quotes": twse_q,
         "tpex_status": tpex_status,
         "adv_count": adv_count,
         "dec_count": dec_count,
@@ -1297,12 +1298,14 @@ def load_long_term_holdings(holdings_file: str = LONG_TERM_HOLDINGS_FILE) -> pd.
 
 
 def load_previous_satellite_holdings(history_dir: str = HISTORY_DIR, real_holdings: pd.DataFrame | None = None) -> tuple[set[str], str | None]:
-    """優先使用 long_term_holdings.csv 真實衛星庫存；若為空則退回 history/ 最新非今日快照（供 v4.3 Top 8 緩衝）"""
+    """優先使用 long_term_holdings.csv 真實衛星庫存（排除 ETF）；若為空則退回 history/ 最新非今日快照（供 v4.3 Top 8 緩衝）"""
     if real_holdings is not None and not real_holdings.empty:
         real_sats = {
             str(r["代號"]).strip()
             for _, r in real_holdings.iterrows()
             if str(r["代號"]).strip() not in ("0050", "TWD", "")
+            and str(r.get("市場", "")).strip().upper() != "ETF"
+            and str(r.get("類型", "")).strip() not in ("核心", "自選ETF", "ETF")
         }
         if real_sats:
             return real_sats, f"{LONG_TERM_HOLDINGS_FILE}(真實庫存)"
@@ -1592,8 +1595,10 @@ def build_rebalance_action_plan(
     display_df: pd.DataFrame,
     market_info: dict,
     regime: dict,
+    exdiv_map: dict[str, str] | None = None,
 ) -> dict:
     """比對真實長線持股（long_term_holdings.csv）與本期目標配置，產出明確的買賣股數與 20% 災難底線檢核"""
+    exdiv_map = exdiv_map or {}
     if real_holdings is None or real_holdings.empty:
         return {"has_holdings": False, "rows": [], "total_cost": 0, "total_value": 0, "total_pnl": 0, "total_ret_pct": 0.0}
 
@@ -1615,9 +1620,17 @@ def build_rebalance_action_plan(
             "target_amt": 0 if role.startswith("觀察") else int(pd.to_numeric(r.get("預估投入(元)", 0), errors="coerce") or 0),
         }
 
-    # 建立全市場最新收盤對照表（已採用即時 TWSE MI_INDEX + TPEx）
+    # 建立全市場最新收盤對照表（含 TWSE MI_INDEX 全部 ETF 與上市櫃個股）
     all_df = market_info.get("all_stocks", pd.DataFrame())
+    raw_q = market_info.get("twse_raw_quotes", pd.DataFrame())
     px_lookup: dict[str, tuple[float, str, str]] = {"0050": (float(regime["p0"]), "ETF", "元大台灣50")}
+    if isinstance(raw_q, pd.DataFrame) and not raw_q.empty:
+        for _, r in raw_q.iterrows():
+            c = str(r.get("Code", "")).strip()
+            p = float(pd.to_numeric(r.get("Close", np.nan), errors="coerce"))
+            if c and np.isfinite(p) and p > 0:
+                mkt_guess = "ETF" if c.startswith("00") else "上市"
+                px_lookup[c] = (p, mkt_guess, str(r.get("Name", c)))
     if not all_df.empty:
         for _, r in all_df.iterrows():
             c = str(r.get("Code", "")).strip()
@@ -1678,28 +1691,40 @@ def build_rebalance_action_plan(
         delta_sh = t_shares - shares
         delta_twd = abs(delta_sh * curr_px) if (np.isfinite(curr_px) and curr_px > 0) else 0.0
 
+        ex_note = f"（{exdiv_map[code]}）" if code in exdiv_map else ""
+        is_custom_etf = is_etf and code != "0050"
+
         if hit_disaster:
-            action_tag = f"🛑 破20%災難底線｜清倉賣出 {shares:,} 股"
+            action_tag = f"🛑 破20%災難底線｜清倉賣出 {shares:,} 股{ex_note}"
             action_color = "#b91c1c"
             row_bg = "#fef2f2"
+        elif is_custom_etf:
+            if pos_scale == 0.0:
+                action_tag = f"🔴 大盤空手避險｜自選長線ETF，請評估減碼避險或續抱領息{ex_note}"
+                action_color = "#b45309"
+                row_bg = "#fffbeb"
+            else:
+                action_tag = f"✅ 自選長線ETF追蹤續抱{ex_note}"
+                action_color = "#0f766e"
+                row_bg = "#ffffff"
         elif pos_scale == 0.0:
-            action_tag = f"🔴 大盤轉空手｜清倉賣出 {shares:,} 股轉現金"
+            action_tag = f"🔴 大盤轉空手｜清倉賣出 {shares:,} 股轉現金{ex_note}"
             action_color = "#b91c1c"
             row_bg = "#fef2f2"
         elif t_shares == 0:
-            action_tag = f"🔄 跌出Top 8緩衝／降倉｜賣出 {shares:,} 股"
+            action_tag = f"🔄 跌出Top 8緩衝／降倉｜賣出 {shares:,} 股{ex_note}"
             action_color = "#c2410c"
             row_bg = "#fff7ed"
         elif delta_twd < REBALANCE_MIN_DELTA_TWD:
-            action_tag = "✅ 續抱免動（差額 < 3,000 元省稅費）"
+            action_tag = f"✅ 續抱免動（差額 < 3,000 元省稅費）{ex_note}"
             action_color = "#0f766e"
             row_bg = "#ffffff"
         elif delta_sh > 0:
-            action_tag = f"🟢 建議加碼買進 +{delta_sh:,} 股（約 {int(round(delta_twd)):,} 元）"
+            action_tag = f"🟢 建議加碼買進 +{delta_sh:,} 股（約 {int(round(delta_twd)):,} 元）{ex_note}"
             action_color = "#1d4ed8"
             row_bg = "#eff6ff"
         else:
-            action_tag = f"🟡 建議減碼賣出 {delta_sh:,} 股（約 {int(round(delta_twd)):,} 元）"
+            action_tag = f"🟡 建議減碼賣出 {delta_sh:,} 股（約 {int(round(delta_twd)):,} 元）{ex_note}"
             action_color = "#b45309"
             row_bg = "#fffbeb"
 
@@ -2286,7 +2311,7 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
     )
     exdiv_map = fetch_upcoming_exdiv_30d(days_ahead=30)
     display_df, stats = build_portfolio_table(regime, sat_picks, exdiv_map=exdiv_map)
-    rebalance_plan = build_rebalance_action_plan(real_holdings, display_df, market_info, regime)
+    rebalance_plan = build_rebalance_action_plan(real_holdings, display_df, market_info, regime, exdiv_map=exdiv_map)
 
     print("\n5/5 === v4.3 架構 1（50% 0050 擇時 + 50% 真市值 TrendR² 龍頭 + 換股緩衝 Top 8）最終配置清單 ===")
     print(f"主開關狀態：{regime['switch_title']}")
