@@ -39,10 +39,11 @@ CLOSE_SL_PCT = 0.07              # 收盤跌破 -7% 硬停損
 HOLD_TRADING_DAYS = 7            # 滿 7 個交易日強制結清時間停損（精準排除台灣國定休市日）
 MAX_SHORT_CORR = 0.70            # 短線族群分散：60 日日報酬相關係數上限 0.70
 
-# 隔夜盤前風控門檻
+# 隔夜盤前與大盤高波動風控門檻
 NIGHT_TX_SHOCK_PCT = -1.5        # 台指期夜盤跌幅達 -1.5% 觸發隔夜警戒
 US_TECH_SHOCK_PCT = -2.5         # 費半或台積電 ADR 單日跌幅達 -2.5% 觸發隔夜警戒
 NIGHT_GAP_WARN_PCT = 1.5         # 台指期夜盤大漲 >= +1.5% 提醒開盤防跳空追高
+HIGH_VOL10_GATE_PCT = 25.0       # 0050 近 10 日年化波動率 >= 25% 觸發高波防雷（4 年實證連續 4/4 年擋掉負期望地雷期）
 
 
 def _parse_roc_yyyymmdd(raw: str) -> str | None:
@@ -329,6 +330,8 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     p0 = float(c0.iloc[-1])
     ma20_0 = float(c0.tail(20).mean())
     ma60_0 = float(c0.tail(60).mean())
+    ret1_0 = np.log(c0 / c0.shift(1)).dropna()
+    vol10_0_pct = round(float(ret1_0.tail(10).std() * np.sqrt(252.0)) * 100.0, 1) if len(ret1_0) >= 10 else 0.0
     latest_0050_date = c0.index[-1].strftime("%Y-%m-%d")
 
     if p0 >= ma60_0:
@@ -336,19 +339,33 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
         watch_only = False
         gate_title = f"🟢 短線多頭開放模式（0050 站上季線｜單筆 {UNIT_BUDGET:,} 元，最多 {MAX_PICKS} 檔）"
         gate_color = "#dc2626"
-        gate_note = f"0050 收盤 {p0:.2f} 站穩季線 {ma60_0:.2f}（月線 {ma20_0:.2f}），符合 5 年回測正期望環境。"
+        gate_note = f"0050 收盤 {p0:.2f} 站穩季線 {ma60_0:.2f}（月線 {ma20_0:.2f}｜10日年化波動 {vol10_0_pct:.1f}%），符合 5 年回測正期望環境。"
     elif p0 >= ma20_0:
         market_mode = "CAUTIOUS"
         watch_only = False
         gate_title = f"🟡 短線反彈警戒模式（0050 站回月線但低於季線｜減量至單筆 12,500 元，最多 4 檔）"
         gate_color = "#d97706"
-        gate_note = f"0050 收盤 {p0:.2f} 站回月線 {ma20_0:.2f}，惟仍在季線 {ma60_0:.2f} 下方，減量試單並嚴守收盤 -7% 停損。"
+        gate_note = f"0050 收盤 {p0:.2f} 站回月線 {ma20_0:.2f}（10日年化波動 {vol10_0_pct:.1f}%），惟仍在季線 {ma60_0:.2f} 下方，減量試單並嚴守收盤 -7% 停損。"
     else:
         market_mode = "WATCH_ONLY"
         watch_only = True
         gate_title = f"🔴 短線空頭避險模式（0050 低於月線與季線｜0 元空手，僅列 Top {MAX_PICKS} 觀察訊號）"
         gate_color = "#16a34a"
-        gate_note = f"0050 收盤 {p0:.2f} 同時低於月線 {ma20_0:.2f} 與季線 {ma60_0:.2f}；5 年回測證實大盤空頭期做短線勝率大降，嚴守 0 元觀望。"
+        gate_note = f"0050 收盤 {p0:.2f} 同時低於月線 {ma20_0:.2f} 與季線 {ma60_0:.2f}（10日年化波動 {vol10_0_pct:.1f}%）；5 年回測證實大盤空頭期做短線勝率大降，嚴守 0 元觀望。"
+
+    # 高波動防雷硬風控覆寫（方案 3A：4 年連續 4/4 年驗證 Vol10 >= 25% 期間短線平均報酬為負期望 -0.37%、PF 0.89）
+    high_vol_guard = vol10_0_pct >= HIGH_VOL10_GATE_PCT
+    if high_vol_guard and not watch_only:
+        market_mode = "HIGH_VOL_GUARD"
+        watch_only = True
+        gate_title = f"🌊 0050 高波動防雷警戒（10日年化波動 {vol10_0_pct:.1f}% ≥ {HIGH_VOL10_GATE_PCT:.0f}% → 今日暫緩進場，轉 0 股觀察）"
+        gate_color = "#b91c1c"
+        gate_note = (
+            f"0050 近 10 日年化波動率攀升至 {vol10_0_pct:.1f}%（超過 {HIGH_VOL10_GATE_PCT:.0f}% 警戒線）；"
+            "4 年台股無前視回測證實此高波區間短線勝率大降且為負期望（-0.37%），今日嚴守 0 股觀望。"
+        )
+    elif high_vol_guard and watch_only:
+        gate_note += f" 🌊 另偵測到 0050 近 10 日年化波動率達 {vol10_0_pct:.1f}%（≥ {HIGH_VOL10_GATE_PCT:.0f}% 高波地雷區），盤勢劇烈震盪，更須嚴守空手。"
 
     # 隔夜重挫硬風控覆寫：若夜盤或費半／TSM 重挫，即使 0050 原本在多頭也強制降為 0 股觀察防接刀！
     if overnight["overnight_shock"] and not watch_only:
@@ -841,6 +858,8 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
         "latest_twse_date": latest_twse_date,
         "market_mode": market_mode,
         "watch_only": watch_only,
+        "vol10_ann_pct": vol10_0_pct,
+        "high_vol_guard": high_vol_guard,
         "gate_title": gate_title,
         "kronos_status": kronos_status,
         "overnight": overnight,
