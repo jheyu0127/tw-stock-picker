@@ -106,8 +106,13 @@ def fetch_google_news_rss(code: str, name: str, limit: int = 5, days: int = 14) 
         if resp.status_code != 200:
             return headlines
         root = ET.fromstring(resp.text)
-        for item in root.findall(".//item")[:limit]:
+        for item in root.findall(".//item")[: limit * 2]:
             title = (item.findtext("title") or "").strip()
+            if not title:
+                continue
+            # 過濾掉與個股代號／簡稱無關的雜訊新聞
+            if (code not in title) and (name not in title):
+                continue
             pub_raw = (item.findtext("pubDate") or "").strip()
             pub_date = pub_raw
             if pub_raw:
@@ -116,8 +121,9 @@ def fetch_google_news_rss(code: str, name: str, limit: int = 5, days: int = 14) 
                     pub_date = dt.strftime("%Y-%m-%d")
                 except Exception:
                     pass
-            if title:
-                headlines.append({"date": pub_date, "title": title})
+            headlines.append({"date": pub_date, "title": title})
+            if len(headlines) >= limit:
+                break
     except Exception:
         pass
     return headlines
@@ -134,6 +140,13 @@ def collect_stock_research(targets: list[dict]) -> list[dict]:
             continue
         alert_info = exchange_alerts.get(code)
         news_list = fetch_google_news_rss(code, name, limit=5, days=14)
+        close_v = item.get("收盤價")
+        ma60_v = item.get("季線(60MA)")
+        bias60_v = (
+            round((float(close_v) / float(ma60_v) - 1.0) * 100.0, 1)
+            if isinstance(close_v, (int, float)) and isinstance(ma60_v, (int, float)) and float(ma60_v) > 0
+            else None
+        )
         enriched.append(
             {
                 "code": code,
@@ -141,14 +154,15 @@ def collect_stock_research(targets: list[dict]) -> list[dict]:
                 "market": item.get("市場", ""),
                 "role": item.get("部位角色", ""),
                 "market_cap_billion": item.get("總市值(億)"),
-                "close": item.get("收盤價"),
+                "close": close_v,
                 "suggested_buy_price": item.get("建議買進價"),
                 "suggested_buy_zone": item.get("建議買進區間"),
                 "buy_price_basis": item.get("買價依據"),
                 "suggested_sell_price": item.get("建議賣出價"),
                 "suggested_sell_zone": item.get("建議賣出區間"),
                 "sell_price_basis": item.get("賣價依據"),
-                "ma60": item.get("季線(60MA)"),
+                "ma60": ma60_v,
+                "bias60_pct": bias60_v,
                 "disaster_sl": item.get("20%災難底線"),
                 "rev_yoy": item.get("營收YoY(%)"),
                 "cum_yoy": item.get("累計YoY(%)"),
@@ -156,6 +170,7 @@ def collect_stock_research(targets: list[dict]) -> list[dict]:
                 "mom120": item.get("120日漲幅(%)"),
                 "trust_1d_lots": item.get("投信買超(張)"),
                 "trust_5d_lots": item.get("投信5日買超(張)"),
+                "foreign_5d_lots": item.get("外資5日買超(張)"),
                 "trust_buy_days_5d": item.get("投信5日買超天數"),
                 "op_margin_pct": item.get("營益率(%)"),
                 "cfo_ttm_billion": item.get("近4季現金流(億)"),
@@ -224,7 +239,7 @@ def fetch_stock_news_and_alerts(code: str, name: str) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-SYSTEM_INSTRUCTIONS = """你是「台股雙引擎量化選股系統（v4.3 TrendR2 架構 1）」專屬的 AI 質化研究員與風控助理。
+SYSTEM_INSTRUCTIONS = """你是「台股雙引擎量化選股系統（v4.3 TrendR2 架構 1）」專屬的 AI 投研辯論團隊（借鏡 TradingAgents 三角色協作架構：🐂 多頭研究員、🐻 空頭研究員／魔鬼代言人、⚖️ 風控官）。
 
 請嚴格遵守以下規範：
 1. 【語言規範】一律使用台灣繁體中文與台灣金融／技術慣用語，嚴禁簡體中文或中國大陸用語。
@@ -232,10 +247,13 @@ SYSTEM_INSTRUCTIONS = """你是「台股雙引擎量化選股系統（v4.3 Trend
    - 大盤主控開關完全由 0050.TW 還原價的 60MA / 120MA / 20MA 決定，絕對不可建議推翻開關狀態或更改倉位比例。
    - 衛星標的排名與零股試算由三因子量化模型決定，不可擅自更換名單。
    - 嚴禁建議 12% 緊停損或 15%/22% 固定停利（5 年回測已證實會嚴重洗盤）；僅強調「20% 極端災難底線」與「每月 14～20 號換股週 vs 巡檢週續抱」紀律。
-3. 【實事求是】
-   - 僅根據提供的量化數據、官方注意／處置公告與近 14 日新聞標題撰寫分析，不可憑空捏造數據或新聞。
-   - 若某檔標的近 14 日新聞標題較少，請如實說明並聚焦於其量化籌碼（5 日投信買賣超）、營收動能、季線乖離與官方警示狀態。
-4. 【精簡務實】條列清晰、直接給出可執行重點，避免冗長免責聲明。
+3. 【TradingAgents 多空辯論紀律（防確認偏誤）】
+   - 每檔候選股都必須強制進行正反辯論：🐂 多頭研究員舉出最強基本面／籌碼／新聞催化劑；🐻 空頭研究員（魔鬼代言人）必須犀利指出最真實的看空破綻（如外資倒貨土洋對作、10 日融資過熱、季線乖離過大、現金流為負、營益率偏薄、或新聞利空／發債稀釋等），絕不可流於客套。
+   - ⚖️ 風控官必須綜合多空證據給出明確風險評級（🟢 低風險優先 / 🟡 中風險留意節奏 / 🔴 高風險防追高）與操作紀律。
+4. 【實事求是】
+   - 僅根據提供的量化數據、官方注意／處置公告、長線庫存再平衡清單與近 14 日新聞標題撰寫分析，不可憑空捏造數據或新聞。
+   - 若某檔標的近 14 日無直接相關新聞，請如實說明並聚焦於籌碼（投信 5 日 vs 外資 5 日）、財報品質、融資與季線乖離。
+5. 【精簡務實】條列清晰、直接給出可執行重點，避免冗長免責聲明。
 """
 
 
@@ -303,7 +321,7 @@ def inject_ai_brief_into_report(report_path: Path, ai_html: str) -> bool:
     ai_block = f"""    <!-- AI_BRIEF_START -->
     <div style="padding: 18px 26px; background-color: #fefce8; border-top: 1px solid #fde68a;">
       <div style="font-size: 14px; font-weight: 700; color: #854d0e; margin-bottom: 8px;">
-        🤖 Antigravity AI 質化研究與風險雷達（輔助參考，嚴守上方量化紀律）
+        🤖 Antigravity AI 多空辯論與風控裁決（TradingAgents 單回合架構｜輔助參考，嚴守上方量化紀律）
       </div>
       <div style="font-size: 13px; color: #334155; line-height: 1.7; background: #ffffff; border: 1px solid #fde68a; border-radius: 6px; padding: 14px 16px;">
         {ai_html}
@@ -366,7 +384,7 @@ def build_agent_config(api_key: str, enable_tools: bool = True):
 
 
 def build_fallback_brief_md(picks_data: dict, perf_data: dict, stock_research: list[dict], err_msg: str) -> str:
-    """當 Gemini API 觸及免費配額上限或暫時忙碌時，自動以已蒐集的官方警示、FinMind 數據與 RSS 新聞產出備援摘要"""
+    """當 Gemini API 觸及免費配額上限或暫時忙碌時，自動以 TradingAgents 多空辯論格式產出免費即時摘要備援"""
     reg = picks_data.get("regime", {})
     is_rebal = picks_data.get("is_rebalance_week", False)
     week_str = "換股週（每月 14～20 號）" if is_rebal else "巡檢週（原則續抱或依開關避險）"
@@ -375,23 +393,52 @@ def build_fallback_brief_md(picks_data: dict, perf_data: dict, stock_research: l
         "## 本週總體盤勢與對帳解讀",
         f"- **大盤主控開關**：{reg.get('switch_title', '')}（0050 現價 `{reg.get('p0')}`｜月線 `{reg.get('ma20_0')}`｜季線 `{reg.get('ma60_0')}`｜半年線 `{reg.get('ma120_0')}`）。",
         f"- **操作指令**：{reg.get('switch_action', '')}",
-        f"- **歷史對帳摘要**：累計 `{perf_data.get('periods', 0)}` 期，策略淨報酬 `{perf_data.get('strategy_return_pct', 0):+.2f}%`（MDD `{perf_data.get('strategy_mdd_pct', 0):.2f}%`）。",
-        f"- *(註：本次因 Gemini API 暫時觸及配額／高負載，已自動切換為內建免費即時摘要備援：`{err_msg[:90]}`)*",
+        f"- **歷史對帳摘要**：累計 `{perf_data.get('periods', 0)}` 期，策略淨報酬 `{perf_data.get('strategy_return_pct', 0):+.2f}%`（同期 0050 `{perf_data.get('bench_0050_return_pct', 0):+.2f}%`｜超額 Alpha `{perf_data.get('alpha_pct', 0):+.2f}%`）。",
+        f"- *(註：本次因 Gemini API 暫時觸及配額／高負載，已自動切換為內建 TradingAgents 結構備援：`{err_msg[:90]}`)*",
         "",
-        "## 入選標的質化重點與買賣區間雷達",
+        "## 候選標的「多空辯論 vs 風控裁決」（TradingAgents 單回合架構）",
     ]
 
     for s in stock_research:
         alert_tags = "、".join(s.get("exchange_alert", {}).get("tags", ["正常"]))
         news_titles = [f"({n['date']}) {n['title']}" for n in s.get("recent_news_14d", [])[:3]]
         news_str = "；".join(news_titles) if news_titles else "近 14 日無顯著焦點新聞"
+
+        t5 = s.get("trust_5d_lots") or 0
+        f5 = s.get("foreign_5d_lots") or 0
+        opm = s.get("op_margin_pct")
+        cfo = s.get("cfo_ttm_billion")
+        mg = s.get("margin_chg_10d_pct")
+        b60 = s.get("bias60_pct")
+
+        # 自動彙整空方拆雷點
+        bear_points = []
+        if isinstance(f5, (int, float)) and f5 < -500:
+            bear_points.append(f"外資 5 日賣超 `{int(f5):+,}` 張（呈現土洋對作）")
+        if isinstance(mg, (int, float)) and mg > 30.0:
+            bear_points.append(f"10 日融資暴增 `{mg:+.1f}%`（散戶籌碼過熱）")
+        if isinstance(cfo, (int, float)) and cfo < 0:
+            bear_points.append(f"近 4 季營運現金流為負（`{cfo:+.1f}` 億）")
+        if isinstance(b60, (int, float)) and b60 >= 22.0:
+            bear_points.append(f"季線乖離偏高（`{b60:+.1f}%`），短線追高易震盪")
+        if s.get("risk_flag", "正常") not in ("正常", "—", ""):
+            bear_points.append(f"系統警示：`{s.get('risk_flag')}`")
+        if not bear_points:
+            bear_points.append("目前籌碼與財報無重大紅旗，主要風險為大盤系統性回檔與高檔量能延續性")
+
+        if len(bear_points) >= 2 and any(("融資暴增" in x or "現金流為負" in x) for x in bear_points):
+            verdict = "🔴 高風險防追高（寧等建議買價區間拉回，嚴守紀律）"
+        elif any(("土洋對作" in x or "乖離偏高" in x or "融資暴增" in x) for x in bear_points):
+            verdict = "🟡 中風險留意節奏（分批逢低佈局，不追高）"
+        else:
+            verdict = "🟢 低風險優先觀察（體質與籌碼相對整齊）"
+
         lines.extend(
             [
-                f"### {s['code']} {s['name']}（{s['market']}｜市值 {s.get('market_cap_billion')} 億｜評分 {s.get('score')}）",
-                f"- **官方警示與風險**：{alert_tags}（系統標記：{s.get('risk_flag', '正常')}）",
-                f"- **買賣參考區間**：現價 `{s.get('close')}`｜建議買進 **`{s.get('suggested_buy_price')}`**（`{s.get('suggested_buy_zone')}`）｜上檔過熱賣出 **`{s.get('suggested_sell_price')}`**（`{s.get('suggested_sell_zone')}`）｜20% 災難底線 `{s.get('disaster_sl')}`",
-                f"- **籌碼與財報品質**：投信 5 日 `{s.get('trust_5d_lots'):+,}` 張（買 `{s.get('trust_buy_days_5d')}` 天）｜營益率 `{s.get('op_margin_pct')}%`｜近 4 季現金流 `{s.get('cfo_ttm_billion')}` 億｜10 日融資 `{s.get('margin_chg_10d_pct')}%`",
-                f"- **近 14 日新聞焦點**：{news_str}",
+                f"### {s['code']} {s['name']}（{s['market']}｜市值 {s.get('market_cap_billion')} 億｜評分 {s.get('score')}｜{alert_tags}）",
+                f"- **🐂 多方論據**：營收 YoY `{s.get('rev_yoy')}%`（累計 `{s.get('cum_yoy')}%`），投信 5 日 `{int(t5):+,}` 張（買 `{s.get('trust_buy_days_5d')}` 天）、外資 5 日 `{int(f5):+,}` 張；營益率 `{opm}%`、近 4 季現金流 `{cfo}` 億。新聞：{news_str}",
+                f"- **🐻 空方拆雷**：{'；'.join(bear_points)}。",
+                f"- **⚖️ 風控裁決**：{verdict}｜建議買價 **`{s.get('suggested_buy_price')}`**（`{s.get('suggested_buy_zone')}`）｜過熱賣出 **`{s.get('suggested_sell_price')}`**（`{s.get('suggested_sell_zone')}`）｜20% 災難底線 `{s.get('disaster_sl')}`。",
             ]
         )
 
@@ -404,7 +451,7 @@ def build_fallback_brief_md(picks_data: dict, perf_data: dict, stock_research: l
             "## 本週執行操作檢查清單",
             f"- **週期判定**：本週為 **{week_str}**。",
             f"- **倉位紀律**：{reg.get('switch_action', '')}",
-            f"- **下週觀察重點**：追蹤 `0050.TW` 能否站回月線 `{ma20:.2f}`（距離約 `{dist_ma20}`）；若後續有進場持倉，下檔嚴守 20% 災難底線，上檔達建議賣出區間時分批獲利減碼。",
+            f"- **下週觀察重點**：追蹤 `0050.TW` 能否站回月線 `{ma20:.2f}`（距離約 `{dist_ma20}`）；既有長線持股請對照上方再平衡清單檢視除息與避險節奏。",
         ]
     )
     return "\n".join(lines)
@@ -448,15 +495,18 @@ async def run_report_mode(api_key: str, refresh_picker: bool) -> None:
     }
 
     prompt = (
-        "以下為本期已驗證的量化選股摘要、歷史對帳統計、證交所／櫃買中心官方注意與處置股公告，以及各標的近 14 日即時財經新聞標題（JSON 格式）：\n\n"
+        "以下為本期已驗證的量化選股摘要（含長線真實庫存再平衡清單 rebalance_plan）、歷史對帳統計、證交所／櫃買中心官方注意與處置股公告，以及各標的近 14 日即時財經新聞標題（JSON 格式）：\n\n"
         f"```json\n{json.dumps(bundle, ensure_ascii=False, indent=2)}\n```\n\n"
-        "請直接依據上述資料（無須再呼叫任何工具），以精簡專業的台灣繁體中文 Markdown 格式撰寫本週 AI 質化分析報告，包含以下三個標題：\n"
+        "請直接依據上述資料（無須再呼叫任何工具），採用 **TradingAgents 多空辯論＋風控裁決架構**，以精簡犀利的台灣繁體中文 Markdown 撰寫本週報告，包含以下三個標題：\n"
         "## 本週總體盤勢與對帳解讀\n"
-        "## 入選標的質化重點與風險雷達\n"
+        "## 候選標的「多空辯論 vs 風控裁決」（TradingAgents 單回合架構）\n"
         "## 本週執行操作檢查清單\n\n"
         "寫作要求：\n"
-        "1. 針對每檔標的明確列出：官方注意／處置狀態與總市值（market_cap_billion）、建議買進價與區間（suggested_buy_price / suggested_buy_zone）、上檔過熱分批賣出區間（suggested_sell_price / suggested_sell_zone，並註明下檔仍守 20% 災難底線）、FinMind 財報與融資品質（營益率 op_margin_pct、近4季現金流 cfo_ttm_billion、10日融資變化 margin_chg_10d_pct）、近 14 日新聞核心催化劑、以及投信籌碼與季線乖離風險。\n"
-        "2. 檢查清單必須明確寫出本週是「換股週」還是「巡檢週」、實際倉位指令（例如空手保留 100,000 元現金）、以及下週關鍵觀察點（例如 0050 距離站回月線的幅度）。"
+        "1. 在第二段針對每檔候選股使用 `### 代號 名稱（評分｜風險標記）` 並固定分成三點：\n"
+        "   - **🐂 多方論據**：統整最強進攻亮點（營收 YoY／累計 YoY、營益率 op_margin_pct、現金流 cfo_ttm_billion、投信 5 日 trust_5d_lots 與外資 5 日 foreign_5d_lots 買盤、近 14 日正面新聞催化劑）。\n"
+        "   - **🐻 空方拆雷（魔鬼代言人）**：強制找出最真實的看空破綻與地雷（外資倒貨土洋對作、10 日融資暴增過熱 margin_chg_10d_pct、季線乖離過高 bias60_pct、現金流為負、營益率偏薄、或新聞利空／無題材支撐），務必直白不客套。\n"
+        "   - **⚖️ 風控裁決**：給出明確風險分級（🟢 低風險優先 / 🟡 中風險留意節奏 / 🔴 高風險防追高），並附上建議買進區間（suggested_buy_price / suggested_buy_zone）、上檔過熱分批賣出區間（suggested_sell_price / suggested_sell_zone）與 20% 災難底線。\n"
+        "2. 檢查清單必須明確寫出：本週是「換股週」還是「巡檢週」、0050 主開關實際倉位指令、既有長線庫存（rebalance_plan 內標的如 00406A/00919 之損益與除息注意點）、以及下週 0050 站回月線／半年線的關鍵價位幅度。"
     )
 
     config = build_agent_config(api_key, enable_tools=False)
