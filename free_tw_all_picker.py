@@ -819,6 +819,141 @@ def audit_candidates_with_finmind(codes: list[str]) -> pd.DataFrame:
     return pd.DataFrame(results) if results else pd.DataFrame(columns=["Code"])
 
 
+def fetch_tdcc_major_holders() -> tuple[dict[str, dict[str, float]], str]:
+    """透過集保結算所（TDCC）官方免費 OpenData 取得全市場最新 400 張／1,000 張大戶持股比例"""
+    import csv
+    import io
+
+    url = "https://opendata.tdcc.com.tw/getOD.ashx?id=1-5"
+    try:
+        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+        if resp.status_code != 200 or not resp.text:
+            return {}, ""
+        resp.encoding = "utf-8-sig"
+        reader = csv.reader(io.StringIO(resp.text))
+        _header = next(reader, None)
+
+        holder_map: dict[str, dict[str, float]] = {}
+        latest_raw_dt = ""
+        for row in reader:
+            if len(row) < 6:
+                continue
+            dt_s = row[0].strip()
+            code = row[1].strip()
+            lvl = row[2].strip()
+            if lvl not in ("12", "13", "14", "15"):
+                continue
+            if not latest_raw_dt and len(dt_s) == 8 and dt_s.isdigit():
+                latest_raw_dt = dt_s
+            try:
+                pct = float(row[5].strip())
+            except ValueError:
+                continue
+            entry = holder_map.setdefault(code, {"big400_pct": 0.0, "big1000_pct": 0.0})
+            entry["big400_pct"] += pct
+            if lvl == "15":
+                entry["big1000_pct"] = pct
+
+        for entry in holder_map.values():
+            entry["big400_pct"] = round(entry["big400_pct"], 1)
+            entry["big1000_pct"] = round(entry["big1000_pct"], 1)
+
+        tdcc_date = (
+            f"{latest_raw_dt[:4]}-{latest_raw_dt[4:6]}-{latest_raw_dt[6:8]}"
+            if len(latest_raw_dt) == 8
+            else ""
+        )
+        return holder_map, tdcc_date
+    except Exception as e:
+        print(f"  [TDCC 提示] 集保大戶表暫時無法取得（安全降級略過）：{e}")
+        return {}, ""
+
+
+def _audit_single_short_chips_finmind(code: str, ohlcv_df: pd.DataFrame | None) -> dict:
+    """透過 FinMind 免費 API 一次取得短線候選股之 10 日融資變化、最新 1 日當沖比（%）與近 5 日加權借券費率（%）"""
+    today = datetime.date.today()
+    margin_start = (today - datetime.timedelta(days=35)).strftime("%Y-%m-%d")
+    start_s = (today - datetime.timedelta(days=18)).strftime("%Y-%m-%d")
+    out = {
+        "Code": code,
+        "MarginChg10DPct": np.nan,
+        "DayTradePct": np.nan,
+        "LendFee5DPct": np.nan,
+    }
+
+    # 1) 近 10 個交易日融資餘額變化率（%）
+    mg_rows = fetch_finmind_dataset("TaiwanStockMarginPurchaseShortSale", code, margin_start)
+    if mg_rows:
+        mg_df = pd.DataFrame(mg_rows)
+        if not mg_df.empty and "MarginPurchaseTodayBalance" in mg_df.columns:
+            mg_df = mg_df.sort_values("date").reset_index(drop=True)
+            bals = pd.to_numeric(mg_df["MarginPurchaseTodayBalance"], errors="coerce").dropna()
+            if len(bals) >= 2:
+                curr_bal = float(bals.iloc[-1])
+                prev_bal = float(bals.iloc[max(0, len(bals) - 11)])
+                out["MarginChg10DPct"] = (curr_bal / prev_bal - 1.0) * 100.0 if prev_bal >= 100.0 else 0.0
+
+    # 2) 最新 1 日當沖比（當沖成交股數 / 當日總成交股數）
+    dt_rows = fetch_finmind_dataset("TaiwanStockDayTrading", code, start_s)
+    if dt_rows and ohlcv_df is not None and not ohlcv_df.empty and "Volume" in ohlcv_df.columns:
+        dt_df = pd.DataFrame(dt_rows)
+        if not dt_df.empty and "date" in dt_df.columns and "Volume" in dt_df.columns:
+            dt_df["Volume"] = pd.to_numeric(dt_df["Volume"], errors="coerce")
+            dt_df = dt_df.dropna(subset=["Volume"]).sort_values("date")
+            if not dt_df.empty:
+                latest_dt = str(dt_df["date"].iloc[-1])
+                dt_vol = float(dt_df[dt_df["date"] == latest_dt]["Volume"].sum())
+                # 優先對應同日期成交量；若日期微幅落差則取最近一日成交量
+                tot_vol = np.nan
+                try:
+                    idx_dates = pd.to_datetime(ohlcv_df.index).strftime("%Y-%m-%d")
+                    matches = ohlcv_df.loc[idx_dates == latest_dt, "Volume"]
+                    if not matches.empty:
+                        tot_vol = float(matches.iloc[-1])
+                    else:
+                        tot_vol = float(ohlcv_df["Volume"].iloc[-1])
+                except Exception:
+                    tot_vol = float(ohlcv_df["Volume"].iloc[-1])
+                if np.isfinite(tot_vol) and tot_vol > 0:
+                    out["DayTradePct"] = round(min(100.0, max(0.0, (dt_vol / tot_vol) * 100.0)), 1)
+
+    # 2) 近 5 個有借券紀錄交易日之成交量加權平均借券費率（%）
+    lend_rows = fetch_finmind_dataset("TaiwanStockSecuritiesLending", code, start_s)
+    if lend_rows:
+        ldf = pd.DataFrame(lend_rows)
+        if not ldf.empty and {"date", "volume", "fee_rate"}.issubset(ldf.columns):
+            ldf["volume"] = pd.to_numeric(ldf["volume"], errors="coerce").fillna(0.0)
+            ldf["fee_rate"] = pd.to_numeric(ldf["fee_rate"], errors="coerce").fillna(0.0)
+            ldf = ldf[ldf["volume"] > 0]
+            if not ldf.empty:
+                ldf["vf"] = ldf["volume"] * ldf["fee_rate"]
+                daily = ldf.groupby("date")[["volume", "vf"]].sum().sort_index().tail(5)
+                tot_v = float(daily["volume"].sum())
+                if tot_v > 0:
+                    out["LendFee5DPct"] = round(float(daily["vf"].sum() / tot_v), 2)
+
+    return out
+
+
+def audit_short_term_chips_finmind(
+    codes: list[str],
+    ohlcv_map: dict[str, pd.DataFrame],
+) -> dict[str, dict]:
+    """併發查詢短線前段候選股之當沖比與借券費率（<= 20 檔約 40 次免費請求）"""
+    if not codes:
+        return {}
+    out_map: dict[str, dict] = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {pool.submit(_audit_single_short_chips_finmind, c, ohlcv_map.get(c)): c for c in codes}
+        for fut in as_completed(futs):
+            try:
+                res = fut.result()
+                out_map[res["Code"]] = res
+            except Exception:
+                continue
+    return out_map
+
+
 def _roc_to_iso_date(raw: str) -> str:
     """將民國 6～7 碼日期（如 '1151223'）轉為 'YYYY-MM-DD'"""
     s = re.sub(r"\D", "", str(raw or "").strip())
@@ -1783,9 +1918,11 @@ def build_portfolio_table(
     regime: dict,
     sat_picks: pd.DataFrame,
     exdiv_map: dict[str, str] | None = None,
+    tdcc_map: dict[str, dict[str, float]] | None = None,
 ) -> tuple[pd.DataFrame, dict]:
-    """組裝完整零股配置清單（相容既有 CSV 欄位結構，並新增外資 5 日、融資過熱與 30 日除權息預告）"""
+    """組裝完整零股配置清單（相容既有 CSV 欄位結構，並新增外資 5 日、融資過熱、30 日除權息預告與 TDCC 大戶持股）"""
     exdiv_map = exdiv_map or {}
+    tdcc_map = tdcc_map or {}
     pos_scale = regime["pos_scale"]
     watch_only = pos_scale == 0.0
     p0 = regime["p0"]
@@ -1828,6 +1965,8 @@ def build_portfolio_table(
                 "營益率(%)": "—",
                 "近4季現金流(億)": "—",
                 "10日融資(%)": "—",
+                "400張大戶(%)": "—",
+                "1000張大戶(%)": "—",
                 "換股狀態": "核心續抱",
                 "風險標記": ex_0050 if ex_0050 else "正常",
                 "綜合評分": "主控核心",
@@ -1883,6 +2022,10 @@ def build_portfolio_table(
                 flags.append(ex_tag)
             risk_flag = "／".join(flags) if flags else "正常"
 
+            td_info = tdcc_map.get(str(r["Code"]).strip(), {})
+            big400 = td_info.get("big400_pct", "—")
+            big1000 = td_info.get("big1000_pct", "—")
+
             portfolio_rows.append(
                 {
                     "部位角色": role_label,
@@ -1910,6 +2053,8 @@ def build_portfolio_table(
                     "營益率(%)": opm,
                     "近4季現金流(億)": cfo,
                     "10日融資(%)": mg_chg,
+                    "400張大戶(%)": big400,
+                    "1000張大戶(%)": big1000,
                     "換股狀態": str(r.get("HoldStatus", "觀察追蹤" if watch_only else "新進")),
                     "風險標記": risk_flag,
                     "綜合評分": round(float(r["FinalScore"]), 3),
@@ -1950,6 +2095,8 @@ def build_portfolio_table(
             "營益率(%)": "—",
             "近4季現金流(億)": "—",
             "10日融資(%)": "—",
+            "400張大戶(%)": "—",
+            "1000張大戶(%)": "—",
             "換股狀態": "—",
             "風險標記": "—",
             "綜合評分": "—",
@@ -2049,7 +2196,9 @@ def render_html_report(
             t5 = int(row["投信5日買超(張)"])
             f5 = int(row["外資5日買超(張)"]) if isinstance(row.get("外資5日買超(張)"), (int, float)) else 0
             tdays = int(row["投信5日買超天數"]) if isinstance(row["投信5日買超天數"], (int, float)) else 0
-            trust_str = f"投信{t5:+,}<br><span style=\"font-size: 10px; color: #64748b; font-weight: 400;\">外資{f5:+,}｜買{tdays}天</span>"
+            b400 = row.get("400張大戶(%)", "—")
+            b400_part = f"<br><span style=\"font-size: 10px; color: #0f766e; font-weight: 600;\">400張大戶 {b400:.1f}%</span>" if isinstance(b400, (int, float)) else ""
+            trust_str = f"投信{t5:+,}<br><span style=\"font-size: 10px; color: #64748b; font-weight: 400;\">外資{f5:+,}｜買{tdays}天</span>{b400_part}"
         else:
             trust_str = "—"
 
@@ -2310,7 +2459,8 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
         prev_sat_codes=prev_sat_codes,
     )
     exdiv_map = fetch_upcoming_exdiv_30d(days_ahead=30)
-    display_df, stats = build_portfolio_table(regime, sat_picks, exdiv_map=exdiv_map)
+    tdcc_map, tdcc_date = fetch_tdcc_major_holders()
+    display_df, stats = build_portfolio_table(regime, sat_picks, exdiv_map=exdiv_map, tdcc_map=tdcc_map)
     rebalance_plan = build_rebalance_action_plan(real_holdings, display_df, market_info, regime, exdiv_map=exdiv_map)
 
     print("\n5/5 === v4.3 架構 1（50% 0050 擇時 + 50% 真市值 TrendR² 龍頭 + 換股緩衝 Top 8）最終配置清單 ===")
@@ -2352,6 +2502,7 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
             "yfinance_0050": regime["yf_latest_date"],
             "source_0050": regime["source_0050"],
             "tpex_status": market_info["tpex_status"],
+            "tdcc_holders": tdcc_date or "未取得",
         },
         "regime": {
             "pos_scale": regime["pos_scale"],
