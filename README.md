@@ -91,4 +91,5 @@ GEMINI_API_KEY=（選填，僅 ai_stock_agent.py 需要）
 ## 5. 個人持股維護檔案
 - **長線持股**：編輯 `long_term_holdings.csv`
 - **短線持股**：編輯 `short_term_holdings.csv`（買進成交後填入即可啟動每日盤後出場與保本監控）
+- **一鍵同步上雲端**：修改上述任一持股 CSV 後，執行 `.\sync_holdings.ps1`，將自動驗證格式並推送至 GitHub 雲端排程
 - **歷史快取**：皆安全存放於 `backtest_cache/`（重複執行回測時免重複下載，節省 API 額度）

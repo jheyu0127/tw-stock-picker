@@ -135,17 +135,35 @@ def fetch_holdings_ohlcv_stats(
 
 
 def load_latest_radar_top4() -> tuple[set[str], bool]:
-    """讀取最新 short_term_summary.json 之 Top 4 榜單代號與大盤開放狀態，供滿 7 日續榜免換倉展期比對"""
+    """讀取最新 Top 4 榜單代號與大盤開放狀態，供滿 7 日續榜免換倉展期比對。
+    優先讀取 short_term_summary.json；若在雲端 GitHub Actions 14:35 環境無該檔，
+    自動退回讀取最新一期 history_short/short_picks_*.csv，確保雲端續榜展期無縫運作。
+    """
     sum_path = BASE_DIR / "short_term_summary.json"
-    if not sum_path.exists():
-        return set(), False
-    try:
-        data = json.loads(sum_path.read_text(encoding="utf-8"))
-        gate_open = not bool(data.get("watch_only", True))
-        codes = {str(item.get("代號", "")).strip() for item in data.get("signals", []) if str(item.get("代號", "")).strip()}
-        return codes, gate_open
-    except Exception:
-        return set(), False
+    if sum_path.exists():
+        try:
+            data = json.loads(sum_path.read_text(encoding="utf-8"))
+            gate_open = not bool(data.get("watch_only", True))
+            codes = {str(item.get("代號", "")).strip() for item in data.get("signals", []) if str(item.get("代號", "")).strip()}
+            return codes, gate_open
+        except Exception:
+            pass
+
+    if HISTORY_SHORT_DIR.exists():
+        hist_files = sorted(glob.glob(str(HISTORY_SHORT_DIR / "short_picks_*.csv")))
+        if hist_files:
+            try:
+                df_h = pd.read_csv(hist_files[-1], dtype={"代號": str})
+                if not df_h.empty and "代號" in df_h.columns:
+                    codes = {str(x).strip() for x in df_h["代號"].dropna() if str(x).strip()}
+                    # 若倉位層級含「觀察」或所有建議零股股數皆為 0，判定為空頭觀察模式（非多頭開放）
+                    tier_col = df_h["倉位層級"].astype(str) if "倉位層級" in df_h.columns else pd.Series(dtype=str)
+                    sh_col = pd.to_numeric(df_h["建議零股股數"], errors="coerce").fillna(0) if "建議零股股數" in df_h.columns else pd.Series(dtype=float)
+                    is_watch = (not tier_col.empty and tier_col.str.contains("觀察", na=False).all()) or (not sh_col.empty and (sh_col <= 0).all())
+                    return codes, (not is_watch)
+            except Exception:
+                pass
+    return set(), False
 
 
 def monitor_active_holdings(

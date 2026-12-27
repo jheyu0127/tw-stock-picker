@@ -344,8 +344,12 @@ def run_performance_tracking(
             end_dt = pd.to_datetime(snapshots[i + 1][0])
             period_tag = f"{start_str} → {snapshots[i + 1][0]}"
         else:
-            end_dt = latest_market_dt
-            period_tag = f"{start_str} → {latest_market_dt.strftime('%Y-%m-%d')} (最新)"
+            if start_dt > latest_market_dt:
+                end_dt = start_dt
+                period_tag = f"{start_str}（待開盤｜對齊 {latest_market_dt.strftime('%Y-%m-%d')}）"
+            else:
+                end_dt = latest_market_dt
+                period_tag = f"{start_str} → {latest_market_dt.strftime('%Y-%m-%d')} (最新)"
 
         snap_weights, snap_meta, curr_regime_scale = extract_snapshot_portfolio(df)
 

@@ -55,8 +55,8 @@ jobs:
           python etf_tracker.py || true
           python short_term_exit_monitor.py || true
           python short_term_scanner.py
-          SHOULD_SEND=$(python -c "import json; d=json.load(open('short_term_summary.json', encoding='utf-8')); print('true' if (d.get('has_active_signals') or '${{ github.event_name }}' == 'workflow_dispatch') else 'false')")
-          echo "should_send=$SHOULD_SEND" >> "$GITHUB_OUTPUT"
+          # 每日台股交易日皆寄送盤前雷達（多頭寄實單、空頭寄觀察名單＋個人持股總覽，不因空頭避險靜音）
+          echo "should_send=true" >> "$GITHUB_OUTPUT"
           echo "should_archive=true" >> "$GITHUB_OUTPUT"
 
       - name: 有有效短線訊號（或手動觸發）才寄送盤前雷達信件
@@ -89,3 +89,19 @@ jobs:
           else
             echo "今日短線存檔無變動，略過重複提交。"
           fi
+
+      - name: 排程異常時自動寄送告警信
+        if: failure()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "⚠️【${{ steps.tw_date.outputs.today }}排程異常】台股盤前短線雷達 v3.1 執行失敗"
+          to: ${{ secrets.MAIL_TO }}
+          from: "GitHub Short-Term Radar <${{ secrets.MAIL_USERNAME }}>"
+          body: |
+            台股盤前短線雷達（short_term_radar.yml）於 ${{ steps.tw_date.outputs.today }} 執行時發生異常，請檢視執行紀錄：
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
