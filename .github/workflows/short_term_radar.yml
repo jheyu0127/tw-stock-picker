@@ -52,6 +52,8 @@ jobs:
             echo "should_archive=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          python etf_tracker.py || true
+          python short_term_exit_monitor.py || true
           python short_term_scanner.py
           SHOULD_SEND=$(python -c "import json; d=json.load(open('short_term_summary.json', encoding='utf-8')); print('true' if (d.get('has_active_signals') or '${{ github.event_name }}' == 'workflow_dispatch') else 'false')")
           echo "should_send=$SHOULD_SEND" >> "$GITHUB_OUTPUT"
@@ -66,7 +68,7 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "台股短期(${{ steps.tw_date.outputs.today }})"
+          subject: "【${{ steps.tw_date.outputs.today }}台股短期】"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Short-Term Radar <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://short_term_report.html

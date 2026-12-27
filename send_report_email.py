@@ -65,7 +65,9 @@ def send_report(
 
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
-    final_subject = subject or f"【台股雙引擎週報 {today_str}】50% 0050擇時 + 50% 龍頭動能 Top 4 (v4.1 + AI質化)"
+    is_short = "short_term" in report_path.name.lower()
+    default_subj = f"【{today_str}台股短期】" if is_short else f"【{today_str}台股周報長線v4.4 選股趨勢TOP4】"
+    final_subject = subject or default_subj
 
     msg = EmailMessage()
     msg["Subject"] = final_subject
@@ -164,10 +166,11 @@ def main() -> int:
     args = parser.parse_args()
 
     report_file = BASE_DIR / args.report
-    attach_files = [
-        BASE_DIR / "tw_all_free_picks.csv",
-        BASE_DIR / "performance_chart.png",
-    ] + [BASE_DIR / name for name in args.extra_attach]
+    if "short_term" in report_file.name.lower():
+        base_attach = [BASE_DIR / "short_term_picks.csv"]
+    else:
+        base_attach = [BASE_DIR / "tw_all_free_picks.csv", BASE_DIR / "performance_chart.png"]
+    attach_files = list(dict.fromkeys(base_attach + [BASE_DIR / name for name in args.extra_attach]))
     try:
         send_report(report_file, attach_files, subject=args.subject)
         return 0

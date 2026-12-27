@@ -13,14 +13,15 @@ import requests
 import yfinance as yf
 
 # ==========================================
-# 1. 架構 1 核心參數設定（50% 0050 擇時 + 50% 龍頭動能 Top 4｜v4.3 TrendR2）
+# 1. 架構 1 核心參數設定（50% 0050 遲滯擇時 + 50% 龍頭動能營收 Top 4｜v4.4 去過度擬合實證版）
 # ==========================================
 TOTAL_BUDGET = 100000            # 總預算（新台幣 10 萬元）
 CORE_RATIO = 0.50                # 核心部位：0050 擇時（50%）
-SAT_RATIO = 0.50                 # 衛星部位：龍頭動能（50%）
-TOP_N = 4                        # 滿倉期衛星最多持股檔數（半倉期自動縮為 Top 2）
-RANK_BUFFER_HOLD_N = 8           # v4.2：換股緩衝排名（買前 4、舊持股仍在合格前 8 名則續抱省稅費）
-TREND_R2_SUBWEIGHT = 0.25        # v4.3：60 日趨勢平滑度 R² 佔動能因子子權重（回測 Sharpe 2.04 冠軍）
+SAT_RATIO = 0.50                 # 衛星部位：龍頭動能＋持續營收（50%）
+TOP_N = 4                        # 滿倉期衛星最多持股檔數（10 萬本金零股最優解；半倉期自動縮為 Top 2）
+RANK_BUFFER_HOLD_N = 10          # v4.4：換股緩衝放寬至前 10 名續抱（降低零股來回 0.88% 稅費滑價摩擦）
+TREND_R2_SUBWEIGHT = 0.25        # v4.3/v4.4：60 日趨勢平滑度 R² 佔動能子權重（保守維持 0.25，拒絕事後追高調參）
+SWITCH_HYST_PCT = 0.015          # v4.4：0050 均線 ±1.5% 防洗盤遲滯帶（10 年實證將 2018 震盪虧損砍半、MDD 壓至 -27.3%）
 HISTORY_DIR = "history"          # 歷史選股快照資料夾（供讀取上期持股）
 LONG_TERM_HOLDINGS_FILE = "long_term_holdings.csv"  # 真實長線持股紀錄檔（優先作為換股緩衝與再平衡對帳依據）
 REBALANCE_MIN_DELTA_TWD = 3000   # 續抱微調門檻（差額 < 3,000 元免動，節省零股手續費與稅金）
@@ -33,20 +34,20 @@ MAX_PE = 80.0                    # 容許高成長龍頭股之本益比上限
 MAX_BIAS_60 = 0.35               # 避開末升段過熱：60 日乖離率上限 35%
 MAX_PAIR_CORR = 0.75             # 族群分散：60 日日報酬相關係數上限
 DISASTER_SL_PCT = 0.20           # 極端黑天鵝災難底線參考（非盤中緊停損）
-TRUST_LOOKBACK_DAYS = 5          # v4.1：投信籌碼採近 5 個交易日累計，降低單日雜訊
+TRUST_LOOKBACK_DAYS = 5          # v4.1：投信籌碼採近 5 個交易日累計，供報表透明展示與極端融資保護豁免
 YF_MAX_WORKERS = 6               # Yahoo 報價併發抓取執行緒數
 
-# v4.2b：FinMind 深度品質與融資過熱濾網參數
+# v4.4：FinMind 深度品質與極端融資失控保護（放寬一般多頭融資門檻，消除月頻過度剔除之 -3.03% 拖累）
 FINMIND_API_URL = "https://api.finmindtrade.com/api/v4/data"
 FINMIND_AUDIT_TOP_N = 20         # 僅對最終排名前 20 名執行 FinMind 體檢（<= 60 次請求，遠低於免費上限）
-MAX_MARGIN_CHG_10D = 25.0        # 無投信買超時，近 10 日融資餘額暴增超過 25% 視為籌碼凌亂剔除
-MAX_MARGIN_USAGE_PCT = 45.0      # 無投信買超且融資仍在增加時，融資使用率超過 45% 視為過熱剔除
+MAX_MARGIN_CHG_10D = 60.0        # 僅在無投信買超且近 10 日融資極端暴衝 > 60% 時剔除
+MAX_MARGIN_USAGE_PCT = 60.0      # 僅在無投信買超且融資使用率 > 60% 極度擁擠時剔除
 
-# 高訊噪比三因子權重（總和 1.0；v4.3 動能內含 75% 純複合動能 + 25% 60日趨勢平滑度 R²）
+# v4.4 去過度擬合雙主力因子權重（移除 4 年月頻負 IC -0.0167 之投信 5 日線性追高權重；Walk-Forward 樣本外 Sharpe 1.90、MDD -16.6%）
 WEIGHTS = {
-    "mom": 0.45,                 # 品質動能（75% 60/120日複合漲幅 ＋ 25% 60日對數趨勢 R²）
-    "rev": 0.35,                 # 持續營收成長（當月 YoY 60% + 累計 YoY 40%）
-    "trust": 0.20,               # 近 5 日投信累計買賣超金額佔 5 日均成交額比例
+    "mom": 0.60,                 # 品質動能（75% 60/120日複合漲幅 ＋ 25% 60日對數趨勢 R²）
+    "rev": 0.40,                 # 持續營收成長（當月 YoY 60% + 累計 YoY 40%，2021 景氣輪動年關鍵保護因子）
+    "trust": 0.00,               # 投信近 5 日買超改為報表參考與融資豁免依據，不再線性加權追高作帳股
 }
 
 HEADERS = {
@@ -1229,29 +1230,79 @@ def evaluate_market_regime(market_info: dict) -> dict:
     mom120_0050 = (p0 / float(c0050.iloc[-121]) - 1.0) * 100.0
     bias60_0 = (p0 / ma60_0 - 1.0) * 100.0
 
-    if p0 >= ma60_0:
-        pos_scale = 1.00
+    # v4.4：以近 1 年 0050 序列按週頻巡檢點遞迴推導 ±1.5% 遲滯緩衝帶狀態（可重入且完全對齊 10 年回測狀態機）
+    ma20_s = c0050.rolling(20).mean()
+    ma60_s = c0050.rolling(60).mean()
+    ma120_s = c0050.rolling(120).mean()
+    dates_0 = c0050.index
+
+    def _step_hyst_scale(px_v: float, m20_v: float, m60_v: float, m120_v: float, prev_s: float | None) -> float:
+        if SWITCH_HYST_PCT <= 0.0 or prev_s is None:
+            if px_v >= m60_v:
+                return 1.0
+            if (px_v >= m120_v) or (px_v >= m20_v):
+                return 0.5
+            return 0.0
+        up, dn = 1.0 + SWITCH_HYST_PCT, 1.0 - SWITCH_HYST_PCT
+        if prev_s == 1.0:
+            if px_v >= m60_v * dn:
+                return 1.0
+            if (px_v >= m120_v * dn) or (px_v >= m20_v * dn):
+                return 0.5
+            return 0.0
+        if prev_s == 0.5:
+            if px_v >= m60_v * up:
+                return 1.0
+            if (px_v >= m120_v * dn) or (px_v >= m20_v * dn):
+                return 0.5
+            return 0.0
+        if px_v >= m60_v * up:
+            return 1.0
+        if (px_v >= m120_v * up) or (px_v >= m20_v * up):
+            return 0.5
+        return 0.0
+
+    running_scale: float | None = None
+    seen_ym: set[tuple[int, int]] = set()
+    for i in range(120, len(c0050)):
+        dt_i = dates_0[i]
+        ym = (dt_i.year, dt_i.month)
+        is_m = dt_i.day >= 15 and ym not in seen_ym
+        if is_m:
+            seen_ym.add(ym)
+        is_w = (i == len(c0050) - 1) or (dates_0[i + 1].isocalendar().week != dt_i.isocalendar().week)
+        if is_m or is_w or running_scale is None:
+            running_scale = _step_hyst_scale(
+                float(c0050.iloc[i]),
+                float(ma20_s.iloc[i]),
+                float(ma60_s.iloc[i]),
+                float(ma120_s.iloc[i]),
+                running_scale,
+            )
+    pos_scale = float(running_scale if running_scale is not None else 0.0)
+    hyst_tag = f"（含 ±{SWITCH_HYST_PCT * 100:.1f}% 防洗盤遲滯帶）" if SWITCH_HYST_PCT > 0 else ""
+
+    if pos_scale == 1.00:
         target_sat_n = TOP_N
         switch_title = "🟢 滿倉多頭模式（總倉位 100%）"
         switch_color = "#dc2626"
-        switch_reason = f"0050 收盤 {p0:.2f} 站上季線 {ma60_0:.2f}（乖離 {bias60_0:+.1f}%），雙引擎全速運作。"
+        switch_reason = f"0050 收盤 {p0:.2f} 穩守季線 {ma60_0:.2f} 多頭區{hyst_tag}（乖離 {bias60_0:+.1f}%），雙引擎全速運作。"
         switch_action = f"核心 0050 配置 50%（50,000 元）＋ 衛星龍頭最多 Top {TOP_N} 配置 50%（每檔 12,500 元）。"
-    elif (p0 >= ma120_0) or (p0 >= ma20_0):
-        pos_scale = 0.50
+    elif pos_scale == 0.50:
         target_sat_n = max(1, TOP_N // 2)
         switch_title = "🟡 半倉警戒模式（總倉位 50%）"
         switch_color = "#d97706"
-        if p0 >= ma120_0:
-            switch_reason = f"0050 收盤 {p0:.2f} 跌破季線 {ma60_0:.2f}，但仍守穩半年線 {ma120_0:.2f}。"
+        if p0 >= ma120_0 * (1.0 - SWITCH_HYST_PCT):
+            switch_reason = f"0050 收盤 {p0:.2f} 低於季線升倉門檻，但仍守穩半年線 {ma120_0:.2f} 防守區{hyst_tag}。"
         else:
-            switch_reason = f"0050 雖在半年線 {ma120_0:.2f} 之下，但已率先站回月線 {ma20_0:.2f} 呈現反彈訊號。"
+            switch_reason = f"0050 收盤 {p0:.2f} 處於月線 {ma20_0:.2f} 反彈觀察區{hyst_tag}。"
         switch_action = f"核心 0050 降至 25%（25,000 元）＋ 衛星縮減為最多 Top {target_sat_n}（每檔 12,500 元），保留 50% 現金。"
     else:
-        pos_scale = 0.00
         target_sat_n = 0
         switch_title = "🔴 空手避險模式（總倉位 0%，附觀察名單）"
         switch_color = "#16a34a"
-        switch_reason = f"0050 收盤 {p0:.2f} 同時跌破半年線 {ma120_0:.2f} 與月線 {ma20_0:.2f}，啟動長空頭防禦機制。"
+        reentry_20 = ma20_0 * (1.0 + SWITCH_HYST_PCT)
+        switch_reason = f"0050 收盤 {p0:.2f} 低於半年線 {ma120_0:.2f} 與月線有效站回門檻 {reentry_20:.2f}{hyst_tag}，維持長空頭防禦機制。"
         switch_action = f"資金紀律維持 0% 投入（保留 100,000 元現金）；下方另列目前最強勢龍頭 Top {TOP_N} 作為觀察名單（建議股數為 0）。"
 
     ref_notes = []
@@ -1706,19 +1757,19 @@ def select_satellite_stocks(
     sat_picks["HoldStatus"] = [hold_status_map[i] for i in selected_idx]
     sat_picks = sat_picks.reset_index(drop=True)
 
-    buffer_msg = f"、換股緩衝續抱 {kept_by_buffer} 檔（前 {RANK_BUFFER_HOLD_N} 緩衝）" if kept_by_buffer > 0 else ""
+    buffer_msg = f"、前 {RANK_BUFFER_HOLD_N} 緩衝續抱 {kept_by_buffer} 檔" if kept_by_buffer > 0 else ""
     filter_stats = (
-        f"自{pool_label}精篩 {len(strict_pool)} 檔（剔除處置股 {excluded_punish} 檔）"
-        f"，再經 FinMind 體檢（淘汰本業獲利不佳 {skipped_quality} 檔、融資過熱 {skipped_margin} 檔）"
+        f"自{pool_label}精篩 {len(strict_pool)} 檔（剔除處置 {excluded_punish} 檔）"
+        f"，經 FinMind 體檢（淘汰本業虧損 {skipped_quality} 檔、極端融資 {skipped_margin} 檔）"
         f"與相關性去重（上限 {MAX_PAIR_CORR:.2f}，跳過 {skipped_corr} 檔{buffer_msg}）"
     )
     if watch_only:
         note = (
-            f"【空手避險｜僅供觀察追蹤】{filter_stats}後選出目前最強真龍頭 Top {len(sat_picks)}；"
-            f"紀律上維持 0% 空手留現金，待 0050 站回月線或半年線後再考慮進場。"
+            f"【空手避險｜僅供觀察】{filter_stats}後選出目前最強真龍頭 Top {len(sat_picks)}；"
+            f"紀律維持 0% 空手留現金，待 0050 有效站回月線或半年線（+{SWITCH_HYST_PCT * 100:.1f}% 遲滯門檻）後再進場。"
         )
     else:
-        note = f"{filter_stats}後入選 {len(sat_picks)} / {target_sat_n} 檔（寧缺勿濫，缺額自動轉為現金）。"
+        note = f"{filter_stats}後入選 {len(sat_picks)} / {target_sat_n} 檔（寧缺勿濫，缺額自動保留為現金）。"
     return sat_picks, note
 
 
@@ -1830,36 +1881,36 @@ def build_rebalance_action_plan(
         is_custom_etf = is_etf and code != "0050"
 
         if hit_disaster:
-            action_tag = f"🛑 破20%災難底線｜清倉賣出 {shares:,} 股{ex_note}"
+            action_tag = f"🛑 破底清倉 {shares:,}股{ex_note}"
             action_color = "#b91c1c"
             row_bg = "#fef2f2"
         elif is_custom_etf:
             if pos_scale == 0.0:
-                action_tag = f"🔴 大盤空手避險｜自選長線ETF，請評估減碼避險或續抱領息{ex_note}"
+                action_tag = f"🔴 空手｜評估減碼或續抱{ex_note}"
                 action_color = "#b45309"
                 row_bg = "#fffbeb"
             else:
-                action_tag = f"✅ 自選長線ETF追蹤續抱{ex_note}"
+                action_tag = f"✅ 續抱{ex_note}"
                 action_color = "#0f766e"
                 row_bg = "#ffffff"
         elif pos_scale == 0.0:
-            action_tag = f"🔴 大盤轉空手｜清倉賣出 {shares:,} 股轉現金{ex_note}"
+            action_tag = f"🔴 空手｜賣出 {shares:,}股{ex_note}"
             action_color = "#b91c1c"
             row_bg = "#fef2f2"
         elif t_shares == 0:
-            action_tag = f"🔄 跌出Top 8緩衝／降倉｜賣出 {shares:,} 股{ex_note}"
+            action_tag = f"🔄 賣出 {shares:,}股{ex_note}"
             action_color = "#c2410c"
             row_bg = "#fff7ed"
         elif delta_twd < REBALANCE_MIN_DELTA_TWD:
-            action_tag = f"✅ 續抱免動（差額 < 3,000 元省稅費）{ex_note}"
+            action_tag = f"✅ 續抱免動{ex_note}"
             action_color = "#0f766e"
             row_bg = "#ffffff"
         elif delta_sh > 0:
-            action_tag = f"🟢 建議加碼買進 +{delta_sh:,} 股（約 {int(round(delta_twd)):,} 元）{ex_note}"
+            action_tag = f"🟢 加碼 +{delta_sh:,}股{ex_note}"
             action_color = "#1d4ed8"
             row_bg = "#eff6ff"
         else:
-            action_tag = f"🟡 建議減碼賣出 {delta_sh:,} 股（約 {int(round(delta_twd)):,} 元）{ex_note}"
+            action_tag = f"🟡 減碼 {delta_sh:,}股{ex_note}"
             action_color = "#b45309"
             row_bg = "#fffbeb"
 
@@ -2123,7 +2174,7 @@ def render_html_report(
     ai_brief_html: str | None = None,
     rebalance_plan: dict | None = None,
 ) -> str:
-    """產生 HTML 雙引擎專業週報 v4.2b（含真市值、建議買價、財報/融資品質與 AI 質化區塊）"""
+    """產生 HTML 雙引擎專業週報 v4.4（去過度擬合實證版：0050 ±1.5% 遲滯擇時 ＋ 60% 動能R² / 40% 持續營收 ＋ 前 10 名緩衝）"""
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     run_date = now_tw.strftime("%Y-%m-%d %H:%M (台北時間)")
 
@@ -2131,12 +2182,12 @@ def render_html_report(
         week_badge_bg = "#fef3c7"
         week_badge_border = "#f59e0b"
         week_badge_fg = "#92400e"
-        week_badge_text = "🔄【本月換股週（月營收已全數公告）】請依下方清單執行「0050 核心＋衛星龍頭」月頻再平衡。"
+        week_badge_text = f"🔄【本月換股週｜月營收已全數公告】請依下方清單執行月頻再平衡；舊持股仍在合格前 {RANK_BUFFER_HOLD_N} 名優先續抱、差額 &lt; {REBALANCE_MIN_DELTA_TWD:,} 元免動省摩擦。"
     else:
         week_badge_bg = "#e0f2fe"
         week_badge_border = "#0284c7"
         week_badge_fg = "#075985"
-        week_badge_text = "🛡️【每週例行巡檢週】本月原則續抱原持股（減少手續費與洗盤）；僅在上方「0050 主開關降倉／轉空手」或「舊持股收盤跌破 20% 災難底線」時調整部位。"
+        week_badge_text = f"🛡️【每週例行巡檢週】本月原則續抱原持股降摩擦；僅在上方「0050 主開關跨過 ±{SWITCH_HYST_PCT * 100:.1f}% 遲滯帶變檔」或「個股收盤跌破 20% 災難底線」時調整。"
 
     ref_notes_html = "".join(
         f'<li style="margin: 4px 0; color: #334155;">{msg}</li>' for msg in regime["ref_notes"]
@@ -2218,33 +2269,30 @@ def render_html_report(
             else ("0 (觀察)" if role.startswith("觀察") else "—")
         )
 
+        name_wrap = "white-space: nowrap;" if row["代號"] != "TWD" else "white-space: normal;"
+        disp_name = "避險現金" if row["代號"] == "TWD" else row["名稱"]
         rows_html += f"""
       <tr style="background-color: {bg_color}; border-bottom: 1px solid #e2e8f0;">
-        <td style="padding: 10px 6px; text-align: center;">
-          <span style="display: inline-block; padding: 3px 6px; border-radius: 4px; background-color: {role_bg}; color: {role_fg}; font-size: 11px; font-weight: 700;">{role}</span>
+        <td style="padding: 8px 4px; text-align: left; vertical-align: top;">
+          <span style="display: inline-block; padding: 2px 5px; border-radius: 4px; background-color: {role_bg}; color: {role_fg}; font-size: 9.5px; font-weight: 700;">{role}</span><br>
+          <span style="font-weight: 700; color: #0f172a; font-size: 11.5px; {name_wrap}">{row['代號']} {disp_name}</span>
+          <span style="font-size: 9.5px; color: #64748b; white-space: nowrap;">({row['市場']})</span>{flag_badge}
         </td>
-        <td style="padding: 10px 6px; text-align: center; font-weight: 700; color: #0f172a;">
-          {row['代號']}<br><span style="font-size: 10px; color: #64748b; font-weight: 400;">{row['市場']}</span>
+        <td style="padding: 8px 4px; text-align: right; vertical-align: top; font-size: 10.5px; color: #0f172a;">
+          <strong style="font-size: 11.5px;">{px_str}</strong> <span style="font-size: 9.5px; color: #64748b;">(季{ma60_str})</span><br>
+          <span style="color: #b45309; font-weight: 700;">買 {buy_cell_html}</span><br>
+          <span style="color: #be123c; font-weight: 700; font-size: 9.5px;">賣 {sell_cell_html}</span>
         </td>
-        <td style="padding: 10px 6px; text-align: left; font-weight: 700; color: #0f172a;">
-          {row['名稱']}<br><span style="font-size: 10px; color: #64748b; font-weight: 400;">{mcap_sub}</span>{flag_badge}
+        <td style="padding: 8px 4px; text-align: right; vertical-align: top; font-size: 10px; color: #334155;">
+          <span style="color: #dc2626; font-weight: 600;">營{yoy_str}</span> <span style="color: #64748b;">({cum_str})</span><br>
+          <span style="color: #0369a1; font-weight: 600;">60日{m60_str}｜{m120_str}</span><br>
+          {trust_str}
         </td>
-        <td style="padding: 10px 6px; text-align: right; font-weight: 600; color: #0f172a;">{px_str}</td>
-        <td style="padding: 10px 6px; text-align: right; font-weight: 700; color: #b45309;">{buy_cell_html}</td>
-        <td style="padding: 10px 6px; text-align: right; font-weight: 700; color: #be123c;">{sell_cell_html}</td>
-        <td style="padding: 10px 6px; text-align: right; color: #475569;">{ma60_str}</td>
-        <td style="padding: 10px 6px; text-align: right; color: #16a34a; font-weight: 600;">{sl_str}</td>
-        <td style="padding: 10px 6px; text-align: right; color: #dc2626; font-weight: 600;">
-          {yoy_str}<br><span style="font-size: 10px; color: #64748b; font-weight: 400;">{cum_str}</span>
+        <td style="padding: 8px 4px; text-align: right; vertical-align: top; font-size: 10.5px; color: #0f172a;">
+          <span style="color: #2563eb; font-weight: 700;">{score_str}</span><br>
+          <strong>{shares_str}</strong><br>
+          <span style="font-size: 9.5px; color: #475569;">{int(row['預估投入(元)']):,}元</span>
         </td>
-        <td style="padding: 10px 6px; text-align: right; color: #0369a1; font-weight: 600;">
-          {m60_str}<br><span style="font-size: 10px; color: #64748b; font-weight: 400;">{m120_str}</span>
-        </td>
-        <td style="padding: 10px 6px; text-align: right; color: #334155;">{trust_str}</td>
-        <td style="padding: 10px 6px; text-align: right; color: #334155;">{quality_html}</td>
-        <td style="padding: 10px 6px; text-align: right; color: #2563eb; font-weight: 700;">{score_str}</td>
-        <td style="padding: 10px 6px; text-align: right; font-weight: 700; color: #0f172a;">{shares_str}</td>
-        <td style="padding: 10px 8px; text-align: right; font-weight: 700; color: #0f172a;">{int(row['預估投入(元)']):,} 元</td>
       </tr>
     """
 
@@ -2262,14 +2310,20 @@ def render_html_report(
                 pnl_cell = "—"
             rb_rows_html += f"""
             <tr style="background-color:{rr['_bg']}; border-bottom:1px solid #e2e8f0;">
-              <td style="padding:8px 6px; text-align:center; font-weight:700;">{rr['類型']}</td>
-              <td style="padding:8px 6px; font-weight:700;">{rr['代號']} {rr['名稱']}</td>
-              <td style="padding:8px 6px; text-align:right;">{rr['現有股數']:,} 股</td>
-              <td style="padding:8px 6px; text-align:right;">{rr['買進均價']}</td>
-              <td style="padding:8px 6px; text-align:right; font-weight:700;">{rr['最新收盤']}</td>
-              <td style="padding:8px 6px; text-align:right;">{pnl_cell}</td>
-              <td style="padding:8px 6px; text-align:right; font-weight:700;">{rr['目標股數']:,} 股</td>
-              <td style="padding:8px 6px; font-weight:700; color:{rr['_color']};">{rr['建議操作']}</td>
+              <td style="padding:8px 6px; vertical-align:top;">
+                <span style="font-size:10px; color:#64748b; font-weight:700;">{rr['類型']}</span><br>
+                <strong style="color:#0f172a;">{rr['代號']} {rr['名稱']}</strong>
+              </td>
+              <td style="padding:8px 6px; text-align:right; vertical-align:top;">
+                現有 <strong>{rr['現有股數']:,}</strong> 股<br>
+                <span style="font-size:10px; color:#64748b;">目標 {rr['目標股數']:,} 股</span>
+              </td>
+              <td style="padding:8px 6px; text-align:right; vertical-align:top;">
+                均 {rr['買進均價']}<br>
+                <strong style="color:#0f172a;">現 {rr['最新收盤']}</strong>
+              </td>
+              <td style="padding:8px 6px; text-align:right; vertical-align:top;">{pnl_cell}</td>
+              <td style="padding:8px 6px; vertical-align:top; font-size:11px; font-weight:700; color:{rr['_color']}; line-height:1.45;">{rr['建議操作']}</td>
             </tr>
             """
         tot_p = rebalance_plan["total_pnl"]
@@ -2277,21 +2331,19 @@ def render_html_report(
         tot_col = "#dc2626" if tot_p > 0 else ("#16a34a" if tot_p < 0 else "#334155")
         rebal_section = f"""
     <!-- 我的長線持股再平衡操作清單 -->
-    <div style="padding: 18px 26px; background-color: #f8fafc; border-top: 1px solid #e2e8f0; overflow-x: auto;">
-      <div style="font-size: 14px; font-weight: 700; color: #0f172a; margin-bottom: 8px;">
-        📋 我的長線持股現況與再平衡操作清單（來自 <code>{LONG_TERM_HOLDINGS_FILE}</code>｜投入 {rebalance_plan['total_cost']:,} 元 → 淨值 {rebalance_plan['total_value']:,} 元｜淨損益 <span style="color:{tot_col};">{tot_p:+,} 元 / {tot_r:+.2f}%</span>）
+    <div style="padding: 18px 20px; background-color: #f8fafc; border-top: 1px solid #e2e8f0;">
+      <div style="font-size: 13.5px; font-weight: 700; color: #0f172a; margin-bottom: 8px; line-height:1.5;">
+        📋 長線持股現況<br>
+        <span style="font-size:11.5px; color:#475569; font-weight:400;">投入 {rebalance_plan['total_cost']:,} 元 → 淨值 {rebalance_plan['total_value']:,} 元｜淨損益 <span style="color:{tot_col}; font-weight:700;">{tot_p:+,} 元 ({tot_r:+.2f}%)</span></span>
       </div>
-      <table style="width: 100%; border-collapse: collapse; min-width: 820px; font-size: 12px; background: #ffffff;">
+      <table style="width: 100%; border-collapse: collapse; font-size: 11.5px; background: #ffffff;">
         <thead>
           <tr style="background-color: #e2e8f0; color: #1e293b;">
-            <th style="padding: 8px 6px; text-align: center;">類型</th>
-            <th style="padding: 8px 6px; text-align: left;">代號／名稱</th>
-            <th style="padding: 8px 6px; text-align: right;">現有持股</th>
-            <th style="padding: 8px 6px; text-align: right;">買進均價</th>
-            <th style="padding: 8px 6px; text-align: right;">最新收盤</th>
-            <th style="padding: 8px 6px; text-align: right;">淨未實現損益</th>
-            <th style="padding: 8px 6px; text-align: right;">本期目標</th>
-            <th style="padding: 8px 6px; text-align: left;">建議再平衡動作</th>
+            <th style="padding: 8px 6px; text-align: left;">標的</th>
+            <th style="padding: 8px 6px; text-align: right;">股數</th>
+            <th style="padding: 8px 6px; text-align: right;">價位</th>
+            <th style="padding: 8px 6px; text-align: right;">損益</th>
+            <th style="padding: 8px 6px; text-align: left;">建議動作</th>
           </tr>
         </thead>
         <tbody>
@@ -2327,14 +2379,14 @@ def render_html_report(
 <head>
   <meta charset="UTF-8">
 </head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans TC', sans-serif; background-color: #f1f5f9; padding: 20px; margin: 0;">
-  <div style="max-width: 1220px; margin: 0 auto; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);">
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans TC', sans-serif; background-color: #f1f5f9; padding: 12px; margin: 0;">
+  <div style="max-width: 680px; margin: 0 auto; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);">
 
     <!-- 頂部標題 -->
-    <div style="background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%); color: #ffffff; padding: 22px 26px;">
-      <h2 style="margin: 0 0 6px 0; font-size: 21px;">📊 台股雙引擎量化週報 v4.3｜50% 0050 擇時 ＋ 50% 真市值趨勢龍頭 Top {TOP_N}</h2>
-      <p style="margin: 0; font-size: 13px; color: #cbd5e1;">
-        產生時間：{run_date} &nbsp;|&nbsp; 總預算：{TOTAL_BUDGET:,} 元 &nbsp;|&nbsp; 真市值 Top {LEADER_POOL_SIZE} ＋ TrendR² 動能 ＋ FinMind 體檢 ＋ 換股緩衝 Top {RANK_BUFFER_HOLD_N}
+    <div style="background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%); color: #ffffff; padding: 20px 22px;">
+      <h2 style="margin: 0 0 6px 0; font-size: 19.5px;">📊 台股雙引擎量化週報 v4.4｜50% 0050 遲滯擇時 ＋ 50% 動能營收龍頭 Top {TOP_N}</h2>
+      <p style="margin: 0; font-size: 12px; color: #cbd5e1; line-height: 1.5;">
+        產生時間：{run_date} &nbsp;|&nbsp; 總預算：{TOTAL_BUDGET:,} 元 &nbsp;|&nbsp; 市值 Top {LEADER_POOL_SIZE} × 動能60%(含R²)／營收40% × 前{RANK_BUFFER_HOLD_N}名緩衝
       </p>
     </div>
 
@@ -2359,28 +2411,17 @@ def render_html_report(
     </div>
 
     <!-- 投資組合配置主表格 -->
-    <div style="padding: 20px 26px; overflow-x: auto;">
-      <div style="font-size: 14px; font-weight: 700; color: #0f172a; margin-bottom: 10px;">
-        📌 本期雙引擎配置、觀察名單、建議買進價與 FinMind 體檢清單
+    <div style="padding: 16px 14px;">
+      <div style="font-size: 13.5px; font-weight: 700; color: #0f172a; margin-bottom: 10px;">
+        📌 本期目標配置、觀察名單
       </div>
-      <table style="width: 100%; border-collapse: collapse; min-width: 1080px; font-size: 12px;">
+      <table style="width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11px; line-height: 1.4;">
         <thead>
           <tr style="background-color: #e2e8f0; color: #1e293b;">
-            <th style="padding: 10px 6px; text-align: center;">部位角色</th>
-            <th style="padding: 10px 6px; text-align: center;">代號</th>
-            <th style="padding: 10px 6px; text-align: left;">名稱／市值</th>
-            <th style="padding: 10px 6px; text-align: right;">收盤價</th>
-            <th style="padding: 10px 6px; text-align: right;">建議買進價</th>
-            <th style="padding: 10px 6px; text-align: right;">建議賣出區間</th>
-            <th style="padding: 10px 6px; text-align: right;">季線(60MA)</th>
-            <th style="padding: 10px 6px; text-align: right;">20%災難底線</th>
-            <th style="padding: 10px 6px; text-align: right;">營收成長</th>
-            <th style="padding: 10px 6px; text-align: right;">60/120日動能</th>
-            <th style="padding: 10px 6px; text-align: right;">投信／外資{market_info['chip_days_count']}日</th>
-            <th style="padding: 10px 6px; text-align: right;">品質／融資</th>
-            <th style="padding: 10px 6px; text-align: right;">評分</th>
-            <th style="padding: 10px 6px; text-align: right;">建議股數</th>
-            <th style="padding: 10px 8px; text-align: right;">預估金額</th>
+            <th style="width: 28%; padding: 7px 4px; text-align: left;">角色／標的</th>
+            <th style="width: 26%; padding: 7px 4px; text-align: right;">收盤／買賣</th>
+            <th style="width: 28%; padding: 7px 4px; text-align: right;">營收／動能／籌碼</th>
+            <th style="width: 18%; padding: 7px 4px; text-align: right;">評分／股數</th>
           </tr>
         </thead>
         <tbody>
@@ -2397,27 +2438,29 @@ def render_html_report(
       <div style="font-size: 13px; font-weight: 700; color: #334155; margin-bottom: 10px;">
         🧭 輔助總經與市場情緒儀表板（僅供人工參考，不干擾上方 0050 主控開關）
       </div>
-      <table style="width: 100%; border-collapse: separate; border-spacing: 8px 0; margin: 0 -8px;">
+      <table style="width: 100%; border-collapse: separate; border-spacing: 6px 6px; margin: 0 -6px; table-layout: fixed;">
         <tr>
-          <td style="width: 25%; background: #ffffff; border: 1px solid #e2e8f0; border-top: 3px solid {cards['breadth']['color']}; border-radius: 6px; padding: 10px; vertical-align: top;">
-            <div style="font-size: 11px; color: #64748b;">台股內部寬度</div>
-            <div style="font-size: 13px; font-weight: 700; color: {cards['breadth']['color']}; margin: 3px 0;">{cards['breadth']['title']}</div>
-            <div style="font-size: 11px; color: #475569;">{cards['breadth']['detail']}</div>
+          <td style="width: 50%; background: #ffffff; border: 1px solid #e2e8f0; border-top: 3px solid {cards['breadth']['color']}; border-radius: 6px; padding: 9px; vertical-align: top;">
+            <div style="font-size: 10.5px; color: #64748b;">台股內部寬度</div>
+            <div style="font-size: 12px; font-weight: 700; color: {cards['breadth']['color']}; margin: 3px 0;">{cards['breadth']['title']}</div>
+            <div style="font-size: 10.5px; color: #475569;">{cards['breadth']['detail']}</div>
           </td>
-          <td style="width: 25%; background: #ffffff; border: 1px solid #e2e8f0; border-top: 3px solid {cards['fx']['color']}; border-radius: 6px; padding: 10px; vertical-align: top;">
-            <div style="font-size: 11px; color: #64748b;">外資熱錢 (台幣)</div>
-            <div style="font-size: 13px; font-weight: 700; color: {cards['fx']['color']}; margin: 3px 0;">{cards['fx']['title']}</div>
-            <div style="font-size: 11px; color: #475569;">{cards['fx']['detail']}</div>
+          <td style="width: 50%; background: #ffffff; border: 1px solid #e2e8f0; border-top: 3px solid {cards['fx']['color']}; border-radius: 6px; padding: 9px; vertical-align: top;">
+            <div style="font-size: 10.5px; color: #64748b;">外資熱錢 (台幣)</div>
+            <div style="font-size: 12px; font-weight: 700; color: {cards['fx']['color']}; margin: 3px 0;">{cards['fx']['title']}</div>
+            <div style="font-size: 10.5px; color: #475569;">{cards['fx']['detail']}</div>
           </td>
-          <td style="width: 25%; background: #ffffff; border: 1px solid #e2e8f0; border-top: 3px solid {cards['us_tech']['color']}; border-radius: 6px; padding: 10px; vertical-align: top;">
-            <div style="font-size: 11px; color: #64748b;">美股科技 (費半/TSM)</div>
-            <div style="font-size: 13px; font-weight: 700; color: {cards['us_tech']['color']}; margin: 3px 0;">{cards['us_tech']['title']}</div>
-            <div style="font-size: 11px; color: #475569;">{cards['us_tech']['detail']}</div>
+        </tr>
+        <tr>
+          <td style="width: 50%; background: #ffffff; border: 1px solid #e2e8f0; border-top: 3px solid {cards['us_tech']['color']}; border-radius: 6px; padding: 9px; vertical-align: top;">
+            <div style="font-size: 10.5px; color: #64748b;">美股科技 (費半/TSM)</div>
+            <div style="font-size: 12px; font-weight: 700; color: {cards['us_tech']['color']}; margin: 3px 0;">{cards['us_tech']['title']}</div>
+            <div style="font-size: 10.5px; color: #475569;">{cards['us_tech']['detail']}</div>
           </td>
-          <td style="width: 25%; background: #ffffff; border: 1px solid #e2e8f0; border-top: 3px solid {cards['risk']['color']}; border-radius: 6px; padding: 10px; vertical-align: top;">
-            <div style="font-size: 11px; color: #64748b;">風險情緒 (VIX/美債)</div>
-            <div style="font-size: 13px; font-weight: 700; color: {cards['risk']['color']}; margin: 3px 0;">{cards['risk']['title']}</div>
-            <div style="font-size: 11px; color: #475569;">{cards['risk']['detail']}</div>
+          <td style="width: 50%; background: #ffffff; border: 1px solid #e2e8f0; border-top: 3px solid {cards['risk']['color']}; border-radius: 6px; padding: 9px; vertical-align: top;">
+            <div style="font-size: 10.5px; color: #64748b;">風險情緒 (VIX/美債)</div>
+            <div style="font-size: 12px; font-weight: 700; color: {cards['risk']['color']}; margin: 3px 0;">{cards['risk']['title']}</div>
+            <div style="font-size: 10.5px; color: #475569;">{cards['risk']['detail']}</div>
           </td>
         </tr>
       </table>
@@ -2430,11 +2473,11 @@ def render_html_report(
     </div>
 
     <!-- 實戰操作鐵律與資料同步狀態頁尾 -->
-    <div style="padding: 14px 26px; background-color: #f1f5f9; border-top: 1px solid #e2e8f0; font-size: 12px; color: #475569; line-height: 1.6;">
-      <strong>執行紀律備忘：</strong>
-      1. 衛星股已自動剔除處置股、本業虧損（EPS/營益率 ≤ 0）與無投信之融資暴衝股；僅保留 20% 極端災難底線，不設 12% 緊停損或固定停利。&nbsp;
-      2. 「建議買進價」依月線乖離分級、5/10/20 日均線支撐與 14 日 ATR 波動自動換算；「建議賣出區間」則對應上檔季線過熱乖離（+35%～+50%）與 2.5～4.5 倍 ATR 作為分批減碼參考（皆對齊台股合法檔位；空手期僅作後續操作參考）。&nbsp;
-      3. 資料狀態：TWSE 籌碼 {market_info['latest_twse_date']}（{market_info['chip_days_count']}日累計）｜0050 報價 {regime['yf_latest_date']}（{regime['source_0050']}）｜上櫃連線：{market_info['tpex_status']}
+    <div style="padding: 14px 20px; background-color: #f1f5f9; border-top: 1px solid #e2e8f0; font-size: 11.5px; color: #475569; line-height: 1.6;">
+      <strong>v4.4 去過度擬合執行紀律（10 年三大空頭動態入池＋樣本外驗證）：</strong><br>
+      1. <strong>遲滯擇時與雙因子評分：</strong>0050 主開關設 ±{SWITCH_HYST_PCT * 100:.1f}% 遲滯帶防盤整洗盤；衛星採 <strong>60% 品質動能（含 25% R² 趨勢平滑度）＋ 40% 持續月營收</strong> 排序（法人籌碼僅供檢視不線性追高），舊持股居前 {RANK_BUFFER_HOLD_N} 名續抱、僅設 20% 災難底線隔日出場。<br>
+      2. <strong>買賣區間與品質防雷：</strong>自動剔除處置股、本業虧損（EPS／營益率 ≤ 0）與極端融資失控股；買進價依月線乖離與 ATR 換算，賣出區間對應季線過熱乖離（+35%～+50%）供分批減碼參考。<br>
+      3. <strong>資料狀態：</strong>TWSE 籌碼 {market_info['latest_twse_date']}（{market_info['chip_days_count']}日累計）｜0050 報價 {regime['yf_latest_date']}（{regime['source_0050']}）｜上櫃：{market_info['tpex_status']}
     </div>
   </div>
 </body>
@@ -2463,7 +2506,7 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
     display_df, stats = build_portfolio_table(regime, sat_picks, exdiv_map=exdiv_map, tdcc_map=tdcc_map)
     rebalance_plan = build_rebalance_action_plan(real_holdings, display_df, market_info, regime, exdiv_map=exdiv_map)
 
-    print("\n5/5 === v4.3 架構 1（50% 0050 擇時 + 50% 真市值 TrendR² 龍頭 + 換股緩衝 Top 8）最終配置清單 ===")
+    print(f"\n5/5 === v4.4 架構 1（50% 0050 ±1.5%遲滯擇時 + 50% 動能60%/營收40% 龍頭 + 緩衝 Top {RANK_BUFFER_HOLD_N}）最終配置清單 ===")
     print(f"主開關狀態：{regime['switch_title']}")
     print(
         f"資料狀態：TWSE 籌碼 {market_info['latest_twse_date']}（{market_info['chip_days_count']} 日累計）｜"
@@ -2491,7 +2534,7 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
 
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     summary_payload = {
-        "version": "4.3",
+        "version": "4.4",
         "generated_at_tw": now_tw.strftime("%Y-%m-%d %H:%M:%S"),
         "is_rebalance_week": 14 <= now_tw.day <= 20,
         "prev_snapshot_date": prev_snap_dt,

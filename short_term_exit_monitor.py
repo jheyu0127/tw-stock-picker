@@ -35,8 +35,8 @@ HISTORY_SHORT_DIR = BASE_DIR / "history_short"
 
 DEFAULT_SL_PCT = 0.07
 DEFAULT_TP_PCT = 0.08
-BREAKEVEN_ARM_PCT = 0.05         # 持有期間最高價曾漲逾 +5% 啟動獲利保本警戒
-BREAKEVEN_EXIT_PCT = 0.01        # 啟動保本後若收盤回落至成本 +1% 內則觸發保本鎖利警報
+BREAKEVEN_ARM_PCT = 0.08         # v3.1 實證調校：持有期間最高價曾漲逾 +8% 才啟動寬鬆獲利保本提醒（避免舊版 +5% 過早洗出大波段）
+BREAKEVEN_EXIT_PCT = 0.02        # 啟動保本後若收盤回落至成本 +2% 內則觸發獲利保護提醒
 MAX_HOLD_DAYS = 7
 FEE_DISCOUNT = 0.55
 BUY_FEE = 0.001425 * FEE_DISCOUNT
@@ -134,13 +134,27 @@ def fetch_holdings_ohlcv_stats(
     return peaks, latest_map
 
 
+def load_latest_radar_top4() -> tuple[set[str], bool]:
+    """讀取最新 short_term_summary.json 之 Top 4 榜單代號與大盤開放狀態，供滿 7 日續榜免換倉展期比對"""
+    sum_path = BASE_DIR / "short_term_summary.json"
+    if not sum_path.exists():
+        return set(), False
+    try:
+        data = json.loads(sum_path.read_text(encoding="utf-8"))
+        gate_open = not bool(data.get("watch_only", True))
+        codes = {str(item.get("代號", "")).strip() for item in data.get("signals", []) if str(item.get("代號", "")).strip()}
+        return codes, gate_open
+    except Exception:
+        return set(), False
+
+
 def monitor_active_holdings(
     holdings_path: Path,
     official_prices: dict[str, tuple],
     today_tw: datetime.date,
     peak_highs_override: dict[str, float] | None = None,
 ) -> tuple[list[dict], bool]:
-    """檢查 short_term_holdings.csv 內每一檔真實持股是否觸及停損、停利、獲利保本或 7 日時間停損"""
+    """檢查 short_term_holdings.csv 內每一檔真實持股是否觸及停損、停利、獲利保本或 7 日續榜展期／時間停損"""
     if not holdings_path.exists():
         return [], False
 
@@ -158,6 +172,8 @@ def monitor_active_holdings(
         yahoo_latest: dict[str, tuple[float, str]] = {}
     else:
         peak_highs, yahoo_latest = fetch_holdings_ohlcv_stats(df, official_prices)
+
+    radar_top4_codes, radar_gate_open = load_latest_radar_top4()
 
     records: list[dict] = []
     has_urgent = False
@@ -265,20 +281,27 @@ def monitor_active_holdings(
 
         urgent = False
         if curr_px <= sl_px:
+            next_td = twcal.add_tw_trading_days(today_tw, 1)
             status = "🛑 破收盤硬停損"
-            action = f"收盤 {curr_px:.2f} ≤ 停損價 {sl_px:.2f}，請於明早開盤果斷出場！"
+            action = f"收盤 {curr_px:.2f} ≤ 停損價 {sl_px:.2f}，請於下個交易日（{next_td}）開盤果斷出場！"
             urgent = True
         elif curr_px >= tp_px:
             status = "🎯 達目標停利點"
             action = f"收盤 {curr_px:.2f} ≥ 停利點 {tp_px:.2f}，建議獲利了結或分批鎖利！"
             urgent = True
         elif held_days >= MAX_HOLD_DAYS or (deadline_str != "—" and today_tw.strftime("%Y-%m-%d") >= deadline_str):
-            status = "⏰ 滿7日時間停損"
-            action = f"已持有 {held_days} 個交易日（到期日 {deadline_str}），依短線紀律結清換資金！"
-            urgent = True
+            if radar_gate_open and (code in radar_top4_codes):
+                new_dl = twcal.add_tw_trading_days(today_tw, MAX_HOLD_DAYS)
+                status = "🔄 滿7日續榜展期"
+                action = f"已持有 {held_days} 日，但標的仍在今日 Top 4 榜單且大盤多頭開放！依 v3.1 紀律免賣買摩擦直接展期續抱（新到期日 {new_dl}）。"
+                urgent = False
+            else:
+                status = "⏰ 滿7日時間停損"
+                action = f"已持有 {held_days} 個交易日（到期日 {deadline_str}）且未在多頭續榜名單中，依短線紀律結清換資金！"
+                urgent = True
         elif breakeven_armed and curr_px <= breakeven_px:
-            status = "🛡️ 獲利回吐保本警報"
-            action = f"期間高點曾達 {peak_hi:.2f}（+{peak_ret_pct:.1f}%），今日收盤回落至 {curr_px:.2f} ≤ 保本線 {breakeven_px:.2f}，建議鎖利保本避免大賺變小賠！"
+            status = "🛡️ 獲利回吐保本提醒"
+            action = f"期間高點曾達 {peak_hi:.2f}（+{peak_ret_pct:.1f}% ≥ +8%），今日收盤回落至 {curr_px:.2f} ≤ 保本線 {breakeven_px:.2f}（+2%），建議鎖利保本避免大賺變小賠！"
             urgent = True
         else:
             remain = max(0, MAX_HOLD_DAYS - held_days)
@@ -445,9 +468,9 @@ def render_exit_report_html(records: list[dict], perf: dict, today_str: str, run
     """輸出盤後短線出場警報 HTML 信件"""
     banner_bg = "#b91c1c" if has_urgent else "#0f766e"
     banner_title = (
-        f"🚨 台股短期出場警報({today_str}) — 有持股觸發出場條件！"
+        f"【{today_str}台股短期出場警報】🚨 有持股觸發出場條件！"
         if has_urgent
-        else f"🛡️ 台股短期盤後巡檢({today_str}) — 目前無緊急出場訊號"
+        else f"【{today_str}台股短期盤後巡檢】🛡️ 目前無緊急出場訊號"
     )
 
     if not records:
@@ -469,17 +492,29 @@ def render_exit_report_html(records: list[dict], perf: dict, today_str: str, run
             ret_col = "#dc2626" if (isinstance(ret, (int, float)) and ret > 0) else "#16a34a"
             parts.append(
                 f"""
-                <tr style="background:{bg}; border-bottom:1px solid #e2e8f0;">
-                  <td style="padding:10px 6px; font-weight:700;">{r['狀態']}</td>
-                  <td style="padding:10px 6px; font-weight:700;">{r['代號']} {r['名稱']}</td>
-                  <td style="padding:10px 6px; text-align:right;">{r['股數']:,} 股</td>
-                  <td style="padding:10px 6px; text-align:right;">{r['買進均價']:.2f}</td>
-                  <td style="padding:10px 6px; text-align:right; font-weight:700;">{r['最新收盤']}</td>
-                  <td style="padding:10px 6px; text-align:right; font-weight:700; color:{ret_col};">{pnl_str}<br><span style="font-size:10px;">{ret_str}</span></td>
-                  <td style="padding:10px 6px; text-align:right; color:#be123c; font-weight:600;">{r['停利點']}</td>
-                  <td style="padding:10px 6px; text-align:right; color:#16a34a; font-weight:600;">{r['收盤硬停損']}</td>
-                  <td style="padding:10px 6px; text-align:center;">第 {r['已持有交易日']} 日<br><span style="font-size:10px;color:#64748b;">到期 {r['時間停損日']}</span></td>
-                  <td style="padding:10px 6px; font-size:12px; color:#0f172a;">{r['建議動作']}</td>
+                <tr style="background:{bg};">
+                  <td style="padding:8px 4px; vertical-align:top;">
+                    <strong style="font-size:11.5px;white-space:nowrap;">{r['代號']} {r['名稱']}</strong><br>
+                    <span style="font-size:10px;font-weight:700;">{r['狀態']}</span>
+                  </td>
+                  <td style="padding:8px 4px; text-align:right; vertical-align:top; font-size:10.5px;">
+                    <strong>{r['股數']:,}股</strong><br>
+                    <span style="color:#64748b;">均 {r['買進均價']:.2f}</span>
+                  </td>
+                  <td style="padding:8px 4px; text-align:right; vertical-align:top; font-size:10.5px;">
+                    <strong>{r['最新收盤']}</strong><br>
+                    <span style="font-weight:700; color:{ret_col};">{pnl_str} ({ret_str})</span>
+                  </td>
+                  <td style="padding:8px 4px; text-align:right; vertical-align:top; font-size:10px;">
+                    <span style="color:#be123c;font-weight:600;">利 {r['停利點']}</span><br>
+                    <span style="color:#16a34a;font-weight:600;">損 {r['收盤硬停損']}</span><br>
+                    <span style="color:#64748b;">第{r['已持有交易日']}日｜{r['時間停損日']}</span>
+                  </td>
+                </tr>
+                <tr style="background:{bg}; border-bottom:1px solid #cbd5e1;">
+                  <td colspan="4" style="padding:3px 4px 8px 4px; font-size:10.5px; color:#334155;">
+                    <strong>建議：</strong>{r['建議動作']}
+                  </td>
                 </tr>
                 """
             )
@@ -495,33 +530,27 @@ def render_exit_report_html(records: list[dict], perf: dict, today_str: str, run
     return f"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head><meta charset="UTF-8"></head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans TC', sans-serif; background:#f1f5f9; padding:20px; margin:0;">
-  <div style="max-width:1080px; margin:0 auto; background:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 4px 12px rgba(15,23,42,0.08);">
-    <div style="background:{banner_bg}; color:#ffffff; padding:18px 24px;">
-      <h2 style="margin:0 0 4px 0; font-size:19px;">{banner_title}</h2>
-      <p style="margin:0; font-size:12px; color:#f1f5f9;">檢查時間：{run_ts}（已內建 2026～2027 台灣證交所國定休市日）</p>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans TC', sans-serif; background:#f1f5f9; padding:12px; margin:0;">
+  <div style="max-width:680px; margin:0 auto; background:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 4px 12px rgba(15,23,42,0.08);">
+    <div style="background:{banner_bg}; color:#ffffff; padding:16px 18px;">
+      <h2 style="margin:0 0 4px 0; font-size:18px;">{banner_title}</h2>
+      <p style="margin:0; font-size:11.5px; color:#f1f5f9;">檢查時間：{run_ts}（已內建 2026～2027 台灣證交所國定休市日）</p>
     </div>
-    <div style="padding:18px 24px; overflow-x:auto;">
-      <table style="width:100%; border-collapse:collapse; min-width:880px; font-size:12px;">
+    <div style="padding:14px 14px;">
+      <table style="width:100%; border-collapse:collapse; table-layout:fixed; font-size:11px; line-height:1.4;">
         <thead>
           <tr style="background:#e2e8f0; color:#1e293b;">
-            <th style="padding:9px 6px; text-align:left;">監控狀態</th>
-            <th style="padding:9px 6px; text-align:left;">代號／名稱</th>
-            <th style="padding:9px 6px; text-align:right;">持股</th>
-            <th style="padding:9px 6px; text-align:right;">買進均價</th>
-            <th style="padding:9px 6px; text-align:right;">今日收盤</th>
-            <th style="padding:9px 6px; text-align:right;">淨未實現損益</th>
-            <th style="padding:9px 6px; text-align:right;">停利點</th>
-            <th style="padding:9px 6px; text-align:right;">收盤硬停損</th>
-            <th style="padding:9px 6px; text-align:center;">持有天數</th>
-            <th style="padding:9px 6px; text-align:left;">建議操作</th>
+            <th style="width:28%; padding:7px 4px; text-align:left;">標的／狀態</th>
+            <th style="width:20%; padding:7px 4px; text-align:right;">股數／均價</th>
+            <th style="width:26%; padding:7px 4px; text-align:right;">收盤／損益</th>
+            <th style="width:26%; padding:7px 4px; text-align:right;">利／損／到期</th>
           </tr>
         </thead>
         <tbody>
           {rows_html}
         </tbody>
       </table>
-      <div style="margin-top:12px; padding:10px 14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; font-size:12px; color:#334155;">
+      <div style="margin-top:12px; padding:10px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; font-size:11px; color:#334155;">
         📊 {perf_note}
       </div>
     </div>

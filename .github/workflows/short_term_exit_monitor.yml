@@ -52,7 +52,7 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "台股短期出場警報(${{ steps.tw_date.outputs.today }})"
+          subject: "【${{ steps.tw_date.outputs.today }}台股短期出場警報】"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Short-Term Exit Alert <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://short_term_exit_report.html
