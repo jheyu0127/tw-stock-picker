@@ -483,13 +483,16 @@ def track_short_history_performance(history_dir: Path) -> dict:
 
 
 def render_exit_report_html(records: list[dict], perf: dict, today_str: str, run_ts: str, has_urgent: bool) -> str:
-    """輸出盤後短線出場警報 HTML 信件"""
+    """輸出盤後短線出場警報／每日盤後持股損益 HTML 信件"""
     banner_bg = "#b91c1c" if has_urgent else "#0f766e"
     banner_title = (
         f"【{today_str}台股短期出場警報】🚨 有持股觸發出場條件！"
         if has_urgent
-        else f"【{today_str}台股短期盤後巡檢】🛡️ 目前無緊急出場訊號"
+        else f"【{today_str}台股短期盤後持股損益】🛡️ 無緊急警報｜目前持股狀態"
     )
+    tot_pnl = sum(int(r["未實現損益(元)"]) for r in records if isinstance(r.get("未實現損益(元)"), (int, float)))
+    tot_pnl_str = f"{tot_pnl:+,} 元" if records else "0 元"
+    tot_pnl_badge = f"目前持有 {len(records)} 檔 ｜ 短線合計未實現損益：{tot_pnl_str}"
 
     if not records:
         rows_html = """
@@ -552,7 +555,7 @@ def render_exit_report_html(records: list[dict], perf: dict, today_str: str, run
   <div style="max-width:680px; margin:0 auto; background:#ffffff; border-radius:12px; overflow:hidden; box-shadow:0 4px 12px rgba(15,23,42,0.08);">
     <div style="background:{banner_bg}; color:#ffffff; padding:16px 18px;">
       <h2 style="margin:0 0 4px 0; font-size:18px;">{banner_title}</h2>
-      <p style="margin:0; font-size:11.5px; color:#f1f5f9;">檢查時間：{run_ts}（已內建 2026～2027 台灣證交所國定休市日）</p>
+      <p style="margin:0; font-size:11.5px; color:#f1f5f9;">{tot_pnl_badge} ｜ 檢查時間：{run_ts}</p>
     </div>
     <div style="padding:14px 14px;">
       <table style="width:100%; border-collapse:collapse; table-layout:fixed; font-size:11px; line-height:1.4;">
