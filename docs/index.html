@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="台股快記" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+  <title>台股快記・免打字選股紀錄</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Header -->
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-logo">
+          <img src="icon.svg" alt="台股快記 Logo" />
+        </div>
+        <div>
+          <h1 class="brand-title">台股快記</h1>
+          <p class="brand-sub">全程點選記錄・支援手機離線</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="syncGithubBtn" class="icon-btn" type="button" title="從 GitHub 同步長短線最新選股">
+          <svg id="syncIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+          <span>同步</span>
+        </button>
+        <button id="openMobileGuideBtn" class="icon-btn" type="button" title="如何在手機使用">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+          <span>手機用</span>
+        </button>
+        <button id="openKeypadHeaderBtn" class="icon-btn" type="button" title="數字點選找代號">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>點代號</span>
+        </button>
+        <button id="themeToggleBtn" class="icon-btn square" type="button" title="切換深色/淺色模式" aria-label="切換主題">
+          🌙
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Desktop Tabs -->
+    <div class="desktop-tabs">
+      <button class="tab-btn active" data-view="picker" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
+        點擊選股
+      </button>
+      <button class="tab-btn" data-view="records" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>
+        實際選股紀錄 <span class="badge" id="desktopRecordCount">0</span>
+      </button>
+    </div>
+
+    <!-- VIEW 1: PICKER -->
+    <section id="viewPicker">
+      <!-- Hero Pulse Card -->
+      <div class="hero-card">
+        <div class="hero-top">
+          <div>
+            <div class="hero-kicker">ZERO-TYPING PICKER</div>
+            <div class="hero-headline" id="modeHintText">點一下卡片，免打字完成選股記錄</div>
+          </div>
+          <div class="hero-today-pill" id="todayCountPill">今日已記 0 筆</div>
+        </div>
+        <div class="hero-controls">
+          <button id="quickTapToggle" class="hero-pill-btn" type="button">
+            ⚡ 一鍵快記：關
+          </button>
+          <button id="quickTapActionBtn" class="hero-pill-btn hidden" type="button">
+            快記動作：買進1張
+          </button>
+          <button id="openKeypadBtn" class="hero-pill-btn accent" type="button">
+            🔢 數字鍵盤找股
+          </button>
+        </div>
+      </div>
+
+      <!-- Sector Pills -->
+      <div id="sectorRow" class="chip-row" aria-label="產業分類"></div>
+
+      <!-- Quick Filter Pills -->
+      <div id="filterRow" class="chip-row" aria-label="策略快選"></div>
+
+      <!-- Stock Grid -->
+      <div id="stockGrid" class="stock-grid"></div>
+    </section>
+
+    <!-- VIEW 2: RECORDS -->
+    <section id="viewRecords" class="hidden">
+      <!-- Portfolio Hero Card -->
+      <div class="portfolio-hero">
+        <div class="portfolio-label">買進估算總金額（本機紀錄）</div>
+        <div class="portfolio-total" id="statAmount">$0</div>
+        <div class="portfolio-pills">
+          <div class="p-stat">
+            <div class="p-stat-label">總筆數</div>
+            <div class="p-stat-val" id="statTotal">0</div>
+          </div>
+          <div class="p-stat">
+            <div class="p-stat-label">實際買進</div>
+            <div class="p-stat-val buy" id="statBuy">0</div>
+          </div>
+          <div class="p-stat">
+            <div class="p-stat-label">觀察清單</div>
+            <div class="p-stat-val watch" id="statWatch">0</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Toolbar -->
+      <div class="picks-toolbar">
+        <div id="recordFilterRow" class="chip-row" style="margin-bottom:0; padding-bottom:0;">
+          <button class="filter-chip active" data-rfilter="all" type="button">全部</button>
+          <button class="filter-chip" data-rfilter="buy" type="button">🔴 買進持股</button>
+          <button class="filter-chip" data-rfilter="sell" type="button">🟢 已清倉</button>
+          <button class="filter-chip" data-rfilter="watch" type="button">🔵 觀察名單</button>
+          <button class="filter-chip" data-rfilter="long" type="button">📡 長線</button>
+          <button class="filter-chip" data-rfilter="short" type="button">⚡ 短線</button>
+        </div>
+        <div class="export-actions">
+          <button id="copySummaryBtn" class="icon-btn" type="button">📋 複製摘要</button>
+          <button id="exportCsvBtn" class="icon-btn" type="button">📥 匯出 CSV</button>
+          <button id="exportJsonBtn" class="icon-btn" type="button">💾 備份</button>
+          <button id="importJsonBtn" class="icon-btn" type="button">📂 還原</button>
+          <input id="importFileInput" type="file" accept=".json" class="hidden" />
+        </div>
+      </div>
+
+      <!-- Pick List -->
+      <div id="pickList" class="pick-list"></div>
+    </section>
+  </main>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="bottom-nav">
+    <button class="nav-item active" data-view="picker" type="button">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
+      <span>點擊選股</span>
+    </button>
+    <button class="nav-item center-cta" id="navKeypadBtn" type="button">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+      <span>點代號找股</span>
+    </button>
+    <button class="nav-item" data-view="records" type="button">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>
+      <span>紀錄 (<span id="mobileRecordCount">0</span>)</span>
+    </button>
+  </nav>
+
+  <!-- Zero-Typing Record Modal / Sheet -->
+  <div id="recordModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h2 class="sheet-title">
+          <span class="stock-code" id="modalCode">2330</span>
+          <span id="modalName">台積電</span>
+        </h2>
+        <button id="closeRecordModal" class="close-btn" type="button" aria-label="關閉">✕</button>
+      </div>
+
+      <!-- Action Toggle -->
+      <div class="field-group">
+        <div class="action-segment">
+          <button class="seg-btn buy active" data-action="buy" type="button">🔴 買進</button>
+          <button class="seg-btn sell" data-action="sell" type="button">🟢 賣出</button>
+          <button class="seg-btn watch" data-action="watch" type="button">🔵 觀察</button>
+        </div>
+      </div>
+
+      <!-- Quantity -->
+      <div class="field-group" id="qtySection">
+        <div class="field-label">
+          <span>數量（點選快調）</span>
+          <div class="quick-chips">
+            <button id="unitLotBtn" class="q-chip active" type="button">整張 (1000股)</button>
+            <button id="unitShareBtn" class="q-chip" type="button">零股</button>
+          </div>
+        </div>
+        <div class="stepper-row">
+          <button id="qtyMinusBtn" class="step-btn" type="button">−</button>
+          <div id="qtyDisplay" class="step-display">1 張</div>
+          <button id="qtyPlusBtn" class="step-btn" type="button">＋</button>
+        </div>
+        <div id="qtyQuickChips" class="quick-chips"></div>
+      </div>
+
+      <!-- Price -->
+      <div class="field-group">
+        <div class="field-label">
+          <span>價格（依台股跳動單位）</span>
+          <span id="priceRefHint">參考價 1050</span>
+        </div>
+        <div class="stepper-row">
+          <button id="priceMinusBtn" class="step-btn" type="button">−</button>
+          <div id="priceDisplay" class="step-display">1050.0</div>
+          <button id="pricePlusBtn" class="step-btn" type="button">＋</button>
+        </div>
+        <div id="priceQuickChips" class="quick-chips">
+          <button class="q-chip" data-pct="-5" type="button">-5%</button>
+          <button class="q-chip" data-pct="-2" type="button">-2%</button>
+          <button class="q-chip" data-pct="-1" type="button">-1%</button>
+          <button class="q-chip" data-pct="0" type="button">參考價</button>
+          <button class="q-chip" data-pct="1" type="button">+1%</button>
+          <button class="q-chip" data-pct="2" type="button">+2%</button>
+          <button class="q-chip" data-pct="5" type="button">+5%</button>
+        </div>
+      </div>
+
+      <!-- Date -->
+      <div class="field-group">
+        <div class="field-label">
+          <span>日期</span>
+          <span id="dateDisplay">2026-12-29</span>
+        </div>
+        <div class="quick-chips">
+          <button class="q-chip" id="datePrevBtn" type="button">◀ 前一天</button>
+          <button class="q-chip active" data-day-offset="0" type="button">今天</button>
+          <button class="q-chip" data-day-offset="-1" type="button">昨天</button>
+          <button class="q-chip" data-day-offset="-2" type="button">前天</button>
+          <button class="q-chip" id="dateNextBtn" type="button">後一天 ▶</button>
+        </div>
+      </div>
+
+      <!-- Reasons -->
+      <div class="field-group">
+        <div class="field-label">
+          <span>選股理由（可複選）</span>
+        </div>
+        <div id="reasonGrid" class="reason-grid"></div>
+      </div>
+
+      <!-- Confidence -->
+      <div class="field-group">
+        <div class="field-label">
+          <span>信心指數</span>
+        </div>
+        <div id="confidenceRow" class="confidence-row">
+          <button class="star-btn" data-conf="1" type="button">1 ★</button>
+          <button class="star-btn" data-conf="2" type="button">2 ★</button>
+          <button class="star-btn active" data-conf="3" type="button">3 ★</button>
+          <button class="star-btn" data-conf="4" type="button">4 ★</button>
+          <button class="star-btn" data-conf="5" type="button">5 ★</button>
+        </div>
+      </div>
+
+      <button id="submitRecordBtn" class="submit-btn" type="button">
+        確認記錄（估算 $1,050,000）
+      </button>
+    </div>
+  </div>
+
+  <!-- Numeric Tap Keypad Modal -->
+  <div id="keypadModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h2 class="sheet-title">🔢 數字點選找代號</h2>
+        <button id="closeKeypadModal" class="close-btn" type="button" aria-label="關閉">✕</button>
+      </div>
+
+      <div class="keypad-display">
+        <div id="keypadDigits" class="keypad-digits">
+          <span class="keypad-placeholder">點擊下方數字找台股代號</span>
+        </div>
+        <button id="keypadClearBtn" class="mini-btn" type="button">清除</button>
+      </div>
+
+      <div id="keypadMatches" class="keypad-matches"></div>
+
+      <div class="keypad-grid" id="keypadGrid">
+        <button class="key-btn" data-key="1" type="button">1</button>
+        <button class="key-btn" data-key="2" type="button">2</button>
+        <button class="key-btn" data-key="3" type="button">3</button>
+        <button class="key-btn" data-key="4" type="button">4</button>
+        <button class="key-btn" data-key="5" type="button">5</button>
+        <button class="key-btn" data-key="6" type="button">6</button>
+        <button class="key-btn" data-key="7" type="button">7</button>
+        <button class="key-btn" data-key="8" type="button">8</button>
+        <button class="key-btn" data-key="9" type="button">9</button>
+        <button class="key-btn action-key" data-key="00" type="button">00</button>
+        <button class="key-btn" data-key="0" type="button">0</button>
+        <button class="key-btn action-key" data-key="back" type="button">⌫ 退格</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Guide Modal -->
+  <div id="mobileGuideModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h2 class="sheet-title">📱 在手機上當 App 使用</h2>
+        <button id="closeMobileGuideModal" class="close-btn" type="button" aria-label="關閉">✕</button>
+      </div>
+      <div class="guide-steps">
+        <div class="guide-step">
+          <strong>步驟 1：用電腦啟動手機連線</strong>
+          雙擊資料夾內的 <code>點我啟動手機版.bat</code>，視窗會顯示一組同 Wi-Fi 網址（例如 <code>http://192.168.x.x:8080</code>）。
+        </div>
+        <div class="guide-step">
+          <strong>步驟 2：手機與電腦連同一個 Wi-Fi</strong>
+          在手機瀏覽器輸入該網址即可開啟本頁（完全免安裝 App 商店）。
+        </div>
+        <div class="guide-step">
+          <strong>步驟 3：加到手機主畫面（支援離線！）</strong>
+          • <b>iPhone (Safari)</b>：點底部「分享」圖示 → 選擇「加入主畫面」<br/>
+          • <b>Android (Chrome)</b>：點右上角「⋮」→ 選擇「加到主畫面」或「安裝應用程式」
+        </div>
+      </div>
+      <button id="closeMobileGuideBtn" class="submit-btn watch" type="button">知道了</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="stocks.js"></script>
+  <script src="synced_data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

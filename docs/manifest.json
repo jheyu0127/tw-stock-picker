@@ -1,0 +1,19 @@
+{
+  "name": "台股免打字選股紀錄",
+  "short_name": "台股快記",
+  "description": "免打字、一鍵點擊記錄台股實際選股與交易理由",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1120",
+  "theme_color": "#0f172a",
+  "lang": "zh-Hant",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+name: Auto-Sync Stock Picker Web App
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'history/**'
+      - 'history_short/**'
+      - 'long_term_holdings.csv'
+      - 'short_term_holdings.csv'
+      - 'short_term_trades_log.csv'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-webapp:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Rebuild Web App synced data & mobile single-file HTML
+        run: python build_webapp_data.py
+
+      - name: Commit updated Web App data
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add docs/synced_data.json docs/synced_data.js docs/tw-stock-picker-mobile.html
+          if ! git diff --staged --quiet; then
+            git commit -m "chore(webapp): auto-sync long/short watchlist and holdings"
+            git pull --rebase
+            git push
+          else
+            echo "Web App data already up to date."
+          fi
