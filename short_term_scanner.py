@@ -833,11 +833,13 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     picks_df.to_csv(csv_path, index=False, encoding="utf-8-sig")
 
     # v3.1 自動每日歸檔快照至 history_short/short_picks_YYYY-MM-DD.csv，供盤後監控累積實盤勝率對帳
+    # 僅在該交易日快照尚不存在時寫入，避免覆寫已追蹤的歷史檔案導致 CI git pull --rebase 失敗
     if not picks_df.empty and latest_0050_date:
         hist_dir = out_path / "history_short"
         hist_dir.mkdir(parents=True, exist_ok=True)
         hist_file = hist_dir / f"short_picks_{latest_0050_date}.csv"
-        picks_df.to_csv(hist_file, index=False, encoding="utf-8-sig")
+        if not hist_file.exists():
+            picks_df.to_csv(hist_file, index=False, encoding="utf-8-sig")
 
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     today_date_str = now_tw.strftime("%Y-%m-%d")
