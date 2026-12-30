@@ -39,3 +39,7 @@ kronos_eval_*.csv
 .DS_Store
 Thumbs.db
 .vscode/
+
+# 桌面版 App 建置產物
+desktop/node_modules/
+desktop/dist/

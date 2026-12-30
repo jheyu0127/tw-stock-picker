@@ -1,0 +1,87 @@
+{
+  "name": "tw-stock-picker-desktop",
+  "version": "1.0.0",
+  "description": "台股快記・免打字選股紀錄桌面版 App",
+  "author": "jheyu0127",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win",
+    "dist:mac": "electron-builder --mac",
+    "dist:linux": "electron-builder --linux",
+    "dist": "electron-builder"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.jheyu0127.twstockpicker",
+    "productName": "台股快記",
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      "build/icon.png",
+      "build/icon.ico",
+      {
+        "from": "../docs",
+        "to": "docs",
+        "filter": [
+          "index.html",
+          "styles.css",
+          "app.js",
+          "stocks.js",
+          "synced_data.js",
+          "synced_data.json",
+          "icon.svg",
+          "manifest.json"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "TW-Stock-Picker-${version}-${arch}-setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "台股快記"
+    },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.finance",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64", "x64"]
+        }
+      ],
+      "artifactName": "TW-Stock-Picker-${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Finance",
+      "target": ["AppImage"],
+      "artifactName": "TW-Stock-Picker-${version}-${arch}.${ext}"
+    }
+  }
+}

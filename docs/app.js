@@ -170,7 +170,19 @@
     if (window.SYNCED_GITHUB_DATA) {
       mergeGitHubPayload(window.SYNCED_GITHUB_DATA, true);
     }
-    // 2. If running via HTTP server, fetch latest synced_data.json
+    // 2. If running inside the Electron desktop app, fetch latest from GitHub Pages via IPC
+    if (window.electronAPI && typeof window.electronAPI.syncLatest === 'function') {
+      try {
+        const res = await window.electronAPI.syncLatest();
+        if (res && res.ok && res.data) {
+          mergeGitHubPayload(res.data, true);
+        }
+      } catch {
+        // Offline fallback already loaded
+      }
+      return;
+    }
+    // 3. If running via HTTP server, fetch latest synced_data.json
     if (location.protocol.startsWith('http')) {
       try {
         const res = await fetch(`./synced_data.json?t=${Date.now()}`, { cache: 'no-store' });
@@ -188,6 +200,16 @@
     const icon = document.getElementById('syncIcon');
     icon.classList.add('spin');
     try {
+      if (window.electronAPI && typeof window.electronAPI.syncLatest === 'function') {
+        const res = await window.electronAPI.syncLatest();
+        if (res && res.ok && res.data) {
+          mergeGitHubPayload(res.data, false);
+          if (res.source === 'local') {
+            showToast('目前為離線模式，已載入內建清單');
+          }
+          return;
+        }
+      }
       if (location.protocol.startsWith('http')) {
         // 先嘗試本機即時同步 API（localhost / 區網）
         try {
