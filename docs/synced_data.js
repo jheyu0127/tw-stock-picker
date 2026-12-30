@@ -1,8 +1,8 @@
 window.SYNCED_GITHUB_DATA = {
-  "syncedAt": "2026-12-30 15:57:54",
+  "syncedAt": "2026-12-31 00:07:54",
   "repo": "jheyu0127/tw-stock-picker",
   "summary": {
-    "importedTrades": 10,
+    "importedTrades": 11,
     "watchlistCount": 18
   },
   "records": [
@@ -207,6 +207,27 @@ window.SYNCED_GITHUB_DATA = {
       "pnl": -860.0,
       "retPct": -7.34,
       "meta": "進場 2026-12-21 @117.1 → 出場 @109（持有 6 日｜淨損益 -860 元 / -7.34%）",
+      "createdAt": 3
+    },
+    {
+      "id": "gh-long-sell-00919-2026-12-30",
+      "source": "github",
+      "strategy": "long",
+      "code": "00919",
+      "name": "群益台灣精選高息",
+      "action": "sell",
+      "unit": "share",
+      "qty": 472,
+      "shares": 472,
+      "price": 26.32,
+      "date": "2026-12-30",
+      "reasons": [
+        "long_term"
+      ],
+      "confidence": 3,
+      "pnl": 122.0,
+      "retPct": 0.95,
+      "meta": "長線清倉：進場 2026-12-23 @27.21 → 出場 @26.32（持有 5 日｜含股利 590 元｜含息損益 +122 元 / +0.95%）",
       "createdAt": 3
     },
     {

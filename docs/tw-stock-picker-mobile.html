@@ -1743,10 +1743,10 @@ function roundToTwTick(price) {
 </script>
   <script>
 window.SYNCED_GITHUB_DATA = {
-  "syncedAt": "2026-12-30 15:57:54",
+  "syncedAt": "2026-12-31 00:07:54",
   "repo": "jheyu0127/tw-stock-picker",
   "summary": {
-    "importedTrades": 10,
+    "importedTrades": 11,
     "watchlistCount": 18
   },
   "records": [
@@ -1951,6 +1951,27 @@ window.SYNCED_GITHUB_DATA = {
       "pnl": -860.0,
       "retPct": -7.34,
       "meta": "進場 2026-12-21 @117.1 → 出場 @109（持有 6 日｜淨損益 -860 元 / -7.34%）",
+      "createdAt": 3
+    },
+    {
+      "id": "gh-long-sell-00919-2026-12-30",
+      "source": "github",
+      "strategy": "long",
+      "code": "00919",
+      "name": "群益台灣精選高息",
+      "action": "sell",
+      "unit": "share",
+      "qty": 472,
+      "shares": 472,
+      "price": 26.32,
+      "date": "2026-12-30",
+      "reasons": [
+        "long_term"
+      ],
+      "confidence": 3,
+      "pnl": 122.0,
+      "retPct": 0.95,
+      "meta": "長線清倉：進場 2026-12-23 @27.21 → 出場 @26.32（持有 5 日｜含股利 590 元｜含息損益 +122 元 / +0.95%）",
       "createdAt": 3
     },
     {
@@ -2811,9 +2832,19 @@ window.SYNCED_GITHUB_DATA = {
     icon.classList.add('spin');
     try {
       if (location.protocol.startsWith('http')) {
-        const res = await fetch(`/api/sync?t=${Date.now()}`, { cache: 'no-store' });
-        if (res.ok) {
-          const data = await res.json();
+        // 先嘗試本機即時同步 API（localhost / 區網）
+        try {
+          const apiRes = await fetch(`/api/sync?t=${Date.now()}`, { cache: 'no-store' });
+          if (apiRes.ok) {
+            const data = await apiRes.json();
+            mergeGitHubPayload(data, false);
+            return;
+          }
+        } catch {}
+        // GitHub Pages 等靜態託管直接重抓最新 synced_data.json
+        const jsonRes = await fetch(`./synced_data.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (jsonRes.ok) {
+          const data = await jsonRes.json();
           mergeGitHubPayload(data, false);
           return;
         }
@@ -2821,10 +2852,10 @@ window.SYNCED_GITHUB_DATA = {
       if (window.SYNCED_GITHUB_DATA) {
         mergeGitHubPayload(window.SYNCED_GITHUB_DATA, false);
       } else {
-        showToast('請透過「點我啟動手機版.bat」開啟以進行即時同步');
+        showToast('目前為離線模式，連網後可同步最新清單');
       }
     } catch {
-      showToast('同步失敗，請確認本機伺服器執行中');
+      showToast('同步失敗，請稍後再試');
     } finally {
       icon.classList.remove('spin');
     }

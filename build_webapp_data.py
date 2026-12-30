@@ -179,6 +179,45 @@ def build() -> None:
             "createdAt": 3,
         })
 
+    # 3b. 長線已清倉紀錄 (long_term_trades_log.csv)
+    for row in read_csv_rows(ROOT / "long_term_trades_log.csv"):
+        code = (row.get("代號") or "").strip()
+        if not code:
+            continue
+        shares = int(parse_num(row.get("股數")))
+        buy_price = parse_num(row.get("買進均價"))
+        sell_price = parse_num(row.get("賣出均價"))
+        entry_date = (row.get("進場日") or "").strip()
+        exit_date = (row.get("出場日") or "").strip()
+        name = (row.get("名稱") or code).strip()
+        div = parse_num(row.get("現金股利(元)"))
+        pnl = parse_num(row.get("含息淨損益(元)"))
+        ret_pct = parse_num(row.get("含息報酬率(%)"))
+        days = (row.get("持有交易日") or "").strip()
+        unit = "lot" if shares >= 1000 and shares % 1000 == 0 else "share"
+        qty = shares // 1000 if unit == "lot" else shares
+        sign = "+" if pnl >= 0 else ""
+        div_part = f"｜含股利 {div:g} 元" if div > 0 else ""
+        records.append({
+            "id": f"gh-long-sell-{code}-{exit_date}",
+            "source": "github",
+            "strategy": "long",
+            "code": code,
+            "name": name,
+            "action": "sell",
+            "unit": unit,
+            "qty": qty,
+            "shares": shares,
+            "price": sell_price,
+            "date": exit_date,
+            "reasons": ["long_term"],
+            "confidence": 3,
+            "pnl": pnl,
+            "retPct": ret_pct,
+            "meta": f"長線清倉：進場 {entry_date} @{buy_price:g} → 出場 @{sell_price:g}（持有 {days} 日{div_part}｜含息損益 {sign}{pnl:g} 元 / {sign}{ret_pct:g}%）",
+            "createdAt": 3,
+        })
+
     # 4. 長線歷次發送
     long_dir = ROOT / "history"
     if long_dir.exists():

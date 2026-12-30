@@ -7,6 +7,7 @@ on:
       - 'history/**'
       - 'history_short/**'
       - 'long_term_holdings.csv'
+      - 'long_term_trades_log.csv'
       - 'short_term_holdings.csv'
       - 'short_term_trades_log.csv'
   workflow_dispatch:

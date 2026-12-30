@@ -189,9 +189,19 @@
     icon.classList.add('spin');
     try {
       if (location.protocol.startsWith('http')) {
-        const res = await fetch(`/api/sync?t=${Date.now()}`, { cache: 'no-store' });
-        if (res.ok) {
-          const data = await res.json();
+        // 先嘗試本機即時同步 API（localhost / 區網）
+        try {
+          const apiRes = await fetch(`/api/sync?t=${Date.now()}`, { cache: 'no-store' });
+          if (apiRes.ok) {
+            const data = await apiRes.json();
+            mergeGitHubPayload(data, false);
+            return;
+          }
+        } catch {}
+        // GitHub Pages 等靜態託管直接重抓最新 synced_data.json
+        const jsonRes = await fetch(`./synced_data.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (jsonRes.ok) {
+          const data = await jsonRes.json();
           mergeGitHubPayload(data, false);
           return;
         }
@@ -199,10 +209,10 @@
       if (window.SYNCED_GITHUB_DATA) {
         mergeGitHubPayload(window.SYNCED_GITHUB_DATA, false);
       } else {
-        showToast('請透過「點我啟動手機版.bat」開啟以進行即時同步');
+        showToast('目前為離線模式，連網後可同步最新清單');
       }
     } catch {
-      showToast('同步失敗，請確認本機伺服器執行中');
+      showToast('同步失敗，請稍後再試');
     } finally {
       icon.classList.remove('spin');
     }
