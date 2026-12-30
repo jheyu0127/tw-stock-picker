@@ -1,0 +1,12 @@
+{
+  "appId": "com.jheyu0127.twstockpicker",
+  "appName": "台股快記",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#0b1120",
+    "allowMixedContent": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

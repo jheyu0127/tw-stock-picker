@@ -43,3 +43,8 @@ Thumbs.db
 # 桌面版 App 建置產物
 desktop/node_modules/
 desktop/dist/
+
+# Android App 建置產物
+mobile/node_modules/
+mobile/www/
+mobile/android/

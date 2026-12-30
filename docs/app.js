@@ -182,7 +182,25 @@
       }
       return;
     }
-    // 3. If running via HTTP server, fetch latest synced_data.json
+    // 3. If running via HTTP server (or Capacitor Android), fetch latest synced_data.json
+    const isCapacitorNative = Boolean(
+      window.Capacitor &&
+      typeof window.Capacitor.isNativePlatform === 'function' &&
+      window.Capacitor.isNativePlatform()
+    );
+    const remoteSyncUrl = 'https://jheyu0127.github.io/tw-stock-picker/synced_data.json';
+    if (isCapacitorNative) {
+      try {
+        const res = await fetch(`${remoteSyncUrl}?t=${Date.now()}`, { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          mergeGitHubPayload(data, true);
+        }
+      } catch {
+        // Offline fallback already loaded
+      }
+      return;
+    }
     if (location.protocol.startsWith('http')) {
       try {
         const res = await fetch(`./synced_data.json?t=${Date.now()}`, { cache: 'no-store' });
@@ -209,6 +227,21 @@
           }
           return;
         }
+      }
+      const isCapacitorNative = Boolean(
+        window.Capacitor &&
+        typeof window.Capacitor.isNativePlatform === 'function' &&
+        window.Capacitor.isNativePlatform()
+      );
+      if (isCapacitorNative) {
+        try {
+          const res = await fetch(`https://jheyu0127.github.io/tw-stock-picker/synced_data.json?t=${Date.now()}`, { cache: 'no-store' });
+          if (res.ok) {
+            const data = await res.json();
+            mergeGitHubPayload(data, false);
+            return;
+          }
+        } catch {}
       }
       if (location.protocol.startsWith('http')) {
         // 先嘗試本機即時同步 API（localhost / 區網）
