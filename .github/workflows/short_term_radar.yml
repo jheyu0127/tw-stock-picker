@@ -2,9 +2,9 @@ name: Daily Short-Term (1-7 Days) Pre-Open Stock Radar
 
 on:
   schedule:
-    # UTC 週日至週四 23:30 ＝ 台灣時間（UTC+8）週一至週五早上 07:30
+    # UTC 週日至週四 23:00 ＝ 台灣時間（UTC+8）週一至週五早上 07:00
     # 此時台股昨日價量/法人/注意處置/融資、清晨 05:00 台指期夜盤與美股費半/TSM 皆已全數收盤到位
-    - cron: '30 23 * * 0-4'
+    - cron: '0 23 * * 0-4'
   workflow_dispatch:
 
 jobs:

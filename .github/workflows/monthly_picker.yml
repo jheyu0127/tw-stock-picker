@@ -2,8 +2,8 @@ name: Weekly TW Dual-Engine Stock Picker
 
 on:
   schedule:
-    # UTC 時間每週日 12:00 ＝ 台灣時間（UTC+8）每週日晚上 20:00
-    - cron: '0 12 * * 0'
+    # UTC 時間每週日 11:30 ＝ 台灣時間（UTC+8）每週日晚上 19:30
+    - cron: '30 11 * * 0'
   workflow_dispatch:
 
 jobs:

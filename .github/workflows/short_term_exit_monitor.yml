@@ -1,9 +1,9 @@
-name: Daily Short-Term Exit Alert Monitor (14:35 TW)
+name: Daily Short-Term Exit Alert Monitor (14:05 TW)
 
 on:
   schedule:
-    # UTC 週一至週五 06:35 ＝ 台灣時間（UTC+8）週一至週五下午 14:35（收盤價全數更新後）
-    - cron: '35 6 * * 1-5'
+    # UTC 週一至週五 06:05 ＝ 台灣時間（UTC+8）週一至週五下午 14:05（收盤價更新後）
+    - cron: '5 6 * * 1-5'
   workflow_dispatch:
 
 jobs:
