@@ -28,34 +28,24 @@ import pandas as pd
 
 import free_tw_all_picker as picker
 import tw_calendar as twcal
+from core.config import roc_to_iso as _roc_to_iso
+from core.validation import purge_overlapping_signals
 
 BASE_DIR = Path(__file__).resolve().parent
 HOLDINGS_FILE = BASE_DIR / "short_term_holdings.csv"
 HISTORY_SHORT_DIR = BASE_DIR / "history_short"
 
-DEFAULT_SL_PCT = 0.07
-DEFAULT_TP_PCT = 0.08
-BREAKEVEN_ARM_PCT = 0.08         # v3.1 實證調校：持有期間最高價曾漲逾 +8% 才啟動寬鬆獲利保本提醒（避免舊版 +5% 過早洗出大波段）
-BREAKEVEN_EXIT_PCT = 0.02        # 啟動保本後若收盤回落至成本 +2% 內則觸發獲利保護提醒
-MAX_HOLD_DAYS = 7
+DEFAULT_SL_PCT = 0.10            # v4.0 放寬：收盤跌破 -10% 觸發，隔日開盤硬停損
+DEFAULT_TP_PCT = 0.16            # v4.0 放寬：參考停利目標 +16%（不提前截斷大波段）
+TRAIL_ARM_PCT = 0.12             # v4.0 移動停利啟動門檻：進場後「收盤價」曾漲逾 +12%
+TRAIL_DROP_PCT = 0.06            # v4.0 移動停利回撤門檻：自收盤高點回撤 >= 6% 隔日開盤鎖利
+BEAR_0050_MA60_BUF = 0.985       # v4.0 大盤保護：0050 跌破季線 -1.5% 緩衝帶時觸發防禦出場
+MAX_HOLD_DAYS = 10               # v4.0：滿 10 個交易日時間停損（配合 Top-10 續榜展期）
+SLIPPAGE_ONE_WAY = 0.0020        # 盤中零股保守單邊滑價 0.20%（供歷史訊號誠實對帳）
 FEE_DISCOUNT = 0.55
 BUY_FEE = 0.001425 * FEE_DISCOUNT
 SELL_FEE = 0.001425 * FEE_DISCOUNT
 STOCK_TAX = 0.003
-
-
-def _roc_to_iso(raw: str) -> str:
-    """將民國 7 碼日期（如 '1151223'）轉為 '2026-12-23'；失敗時回傳空字串"""
-    s = re.sub(r"\D", "", str(raw or "").strip())
-    if len(s) not in (6, 7):
-        return ""
-    try:
-        y = int(s[:-4]) + 1911
-        m = int(s[-4:-2])
-        d = int(s[-2:])
-        return datetime.date(y, m, d).strftime("%Y-%m-%d")
-    except Exception:
-        return ""
 
 
 def fetch_latest_official_closes() -> dict[str, tuple[float, str, str]]:
@@ -126,7 +116,8 @@ def fetch_holdings_ohlcv_stats(
             entry_ts = pd.to_datetime(entry_str)
             sub = df_px[df_px.index >= entry_ts]
             if not sub.empty:
-                hi = float(sub["High"].max())
+                # 對齊 v4.0 回測：採用進場後「收盤價」高點計算移動停利，避免盤中上影線誤觸
+                hi = float(sub["Close"].max())
                 if np.isfinite(hi) and hi > 0:
                     peaks[code] = hi
         except Exception:
@@ -134,18 +125,33 @@ def fetch_holdings_ohlcv_stats(
     return peaks, latest_map
 
 
+def check_0050_bear_guard() -> tuple[bool, str]:
+    """檢查 0050 是否跌破季線 -1.5% 緩衝帶（v4.0 大盤防禦出場保護）。"""
+    try:
+        df0 = picker.fetch_ohlcv_retry("0050.TW", period="6mo")
+        if df0 is None or len(df0) < 60:
+            return False, ""
+        df0, _ = picker.sync_0050_with_finmind(df0)
+        c0 = df0["Close"]
+        p0 = float(c0.iloc[-1])
+        ma60 = float(c0.tail(60).mean())
+        if np.isfinite(p0) and np.isfinite(ma60) and p0 < ma60 * BEAR_0050_MA60_BUF:
+            return True, f"0050 收盤 {p0:.2f} 跌破季線 {ma60:.2f}（-1.5% 緩衝 {ma60 * BEAR_0050_MA60_BUF:.2f}）"
+    except Exception:
+        pass
+    return False, ""
+
+
 def load_latest_radar_top4() -> tuple[set[str], bool]:
-    """讀取最新 Top 4 榜單代號與大盤開放狀態，供滿 7 日續榜免換倉展期比對。
-    優先讀取 short_term_summary.json；若在雲端 GitHub Actions 14:35 環境無該檔，
-    自動退回讀取最新一期 history_short/short_picks_*.csv，確保雲端續榜展期無縫運作。
-    """
+    """讀取最新合格續榜代號（v4.0 優先讀取 Top-10 續榜緩衝 rollover_top10_codes，退回 Top-4）與大盤開放狀態。"""
     sum_path = BASE_DIR / "short_term_summary.json"
     if sum_path.exists():
         try:
             data = json.loads(sum_path.read_text(encoding="utf-8"))
             gate_open = not bool(data.get("watch_only", True))
-            codes = {str(item.get("代號", "")).strip() for item in data.get("signals", []) if str(item.get("代號", "")).strip()}
-            return codes, gate_open
+            roll_codes = {str(c).strip() for c in data.get("rollover_top10_codes", []) if str(c).strip()}
+            sig_codes = {str(item.get("代號", "")).strip() for item in data.get("signals", []) if str(item.get("代號", "")).strip()}
+            return (roll_codes | sig_codes), gate_open
         except Exception:
             pass
 
@@ -188,10 +194,12 @@ def monitor_active_holdings(
     if peak_highs_override is not None:
         peak_highs = peak_highs_override
         yahoo_latest: dict[str, tuple[float, str]] = {}
+        bear_0050, bear_note = False, ""
     else:
         peak_highs, yahoo_latest = fetch_holdings_ohlcv_stats(df, official_prices)
+        bear_0050, bear_note = check_0050_bear_guard()
 
-    radar_top4_codes, radar_gate_open = load_latest_radar_top4()
+    radar_top_codes, radar_gate_open = load_latest_radar_top4()
 
     records: list[dict] = []
     has_urgent = False
@@ -292,40 +300,45 @@ def monitor_active_holdings(
         pnl_twd = int(round(net_val - cost_total))
         ret_pct = round((net_val / cost_total - 1.0) * 100.0, 2)
 
-        peak_hi = max(float(peak_highs.get(code, 0.0)), curr_px)
-        peak_ret_pct = (peak_hi / cost_px - 1.0) * 100.0
-        breakeven_px = picker.round_tw_tick(cost_px * (1.0 + BREAKEVEN_EXIT_PCT))
-        breakeven_armed = peak_hi >= cost_px * (1.0 + BREAKEVEN_ARM_PCT)
+        peak_cl = max(float(peak_highs.get(code, 0.0)), curr_px)
+        peak_ret_pct = (peak_cl / cost_px - 1.0) * 100.0
+        trail_armed = peak_cl >= cost_px * (1.0 + TRAIL_ARM_PCT)
+        trail_stop_px = picker.round_tw_tick(peak_cl * (1.0 - TRAIL_DROP_PCT))
 
         urgent = False
+        next_td = twcal.add_tw_trading_days(today_tw, 1)
         if curr_px <= sl_px:
-            next_td = twcal.add_tw_trading_days(today_tw, 1)
             status = "🛑 破收盤硬停損"
-            action = f"收盤 {curr_px:.2f} ≤ 停損價 {sl_px:.2f}，請於下個交易日（{next_td}）開盤果斷出場！"
+            action = f"收盤 {curr_px:.2f} ≤ 停損價 {sl_px:.2f}（-10% 紀律），請於下個交易日（{next_td}）開盤果斷出場！"
             urgent = True
-        elif curr_px >= tp_px:
-            status = "🎯 達目標停利點"
-            action = f"收盤 {curr_px:.2f} ≥ 停利點 {tp_px:.2f}，建議獲利了結或分批鎖利！"
+        elif bear_0050:
+            status = "🐻 大盤破季線防禦出場"
+            action = f"{bear_note}，依 v4.0 大盤防禦紀律建議於下個交易日（{next_td}）開盤結清短線部位保留現金！"
+            urgent = True
+        elif trail_armed and curr_px <= trail_stop_px:
+            status = "🛡️ 觸發移動停利鎖利"
+            action = f"進場後收盤高點曾達 {peak_cl:.2f}（+{peak_ret_pct:.1f}% ≥ +12%），今日收盤回撤逾 6% 至 {curr_px:.2f} ≤ {trail_stop_px:.2f}，建議於下個交易日（{next_td}）開盤鎖利出場！"
             urgent = True
         elif held_days >= MAX_HOLD_DAYS or (deadline_str != "—" and today_tw.strftime("%Y-%m-%d") >= deadline_str):
-            if radar_gate_open and (code in radar_top4_codes):
-                new_dl = twcal.add_tw_trading_days(today_tw, MAX_HOLD_DAYS)
-                status = "🔄 滿7日續榜展期"
-                action = f"已持有 {held_days} 日，但標的仍在今日 Top 4 榜單且大盤多頭開放！依 v3.1 紀律免賣買摩擦直接展期續抱（新到期日 {new_dl}）。"
+            if radar_gate_open and (code in radar_top_codes):
+                new_dl = twcal.add_tw_trading_days(today_tw, MAX_HOLD_DAYS - 1)
+                status = f"🔄 滿{MAX_HOLD_DAYS}日續榜展期"
+                action = f"已持有 {held_days} 日，但標的仍在今日 Top 10 合格榜單且大盤開放！依 v4.0 紀律免雙重摩擦直接展期續抱（新到期日 {new_dl}）。"
                 urgent = False
             else:
-                status = "⏰ 滿7日時間停損"
-                action = f"已持有 {held_days} 個交易日（到期日 {deadline_str}）且未在多頭續榜名單中，依短線紀律結清換資金！"
+                status = f"⏰ 滿{MAX_HOLD_DAYS}日時間停損"
+                action = f"已持有 {held_days} 個交易日（到期日 {deadline_str}）且跌出 Top 10 續榜，請於下個交易日（{next_td}）開盤結清換資金！"
                 urgent = True
-        elif breakeven_armed and curr_px <= breakeven_px:
-            status = "🛡️ 獲利回吐保本提醒"
-            action = f"期間高點曾達 {peak_hi:.2f}（+{peak_ret_pct:.1f}% ≥ +8%），今日收盤回落至 {curr_px:.2f} ≤ 保本線 {breakeven_px:.2f}（+2%），建議鎖利保本避免大賺變小賠！"
-            urgent = True
+        elif curr_px >= tp_px:
+            # v4.0：達 +16% 參考目標不再強制截斷右尾，改提示啟動移動停利或分批減碼
+            status = "🎯 達參考停利（續抱追蹤）"
+            action = f"收盤 {curr_px:.2f} ≥ 參考停利 {tp_px:.2f}（+{DEFAULT_TP_PCT*100:.0f}%），已啟動移動停利線 {trail_stop_px:.2f}（高點回撤 6% 才出場），可續抱讓獲利奔跑或分批鎖利。"
+            urgent = False
         else:
             remain = max(0, MAX_HOLD_DAYS - held_days)
             status = "✅ 續抱觀察"
-            be_note = f"｜🛡️已啟動保本線 {breakeven_px:.2f}（期間高點 +{peak_ret_pct:.1f}%）" if breakeven_armed else ""
-            action = f"尚餘約 {remain} 個交易日；距停利 {(tp_px / curr_px - 1) * 100:+.1f}%、距停損 {(sl_px / curr_px - 1) * 100:+.1f}%{be_note}"
+            tr_note = f"｜🛡️已啟動移動停利線 {trail_stop_px:.2f}（收盤高點 +{peak_ret_pct:.1f}%）" if trail_armed else ""
+            action = f"尚餘約 {remain} 個交易日；距參考停利 {(tp_px / curr_px - 1) * 100:+.1f}%、距停損 {(sl_px / curr_px - 1) * 100:+.1f}%{tr_note}"
 
         if urgent:
             has_urgent = True
@@ -411,41 +424,75 @@ def track_short_history_performance(history_dir: Path) -> dict:
         }
 
     ohlcv_map = picker.fetch_ohlcv_batch(sorted(tickers_needed), period="6mo", max_workers=6)
-    eval_trades = []
 
-    for ent in raw_entries:
+    # 非重疊事件去重：同一標的在 MAX_HOLD_DAYS 持倉視窗內重複上榜只計為 1 筆獨立追蹤交易，杜絕多頭連漲重複灌水勝率
+    all_sig_dates = sorted({e["sig_date"] for e in raw_entries})
+    date_to_idx = {d: i for i, d in enumerate(all_sig_dates)}
+    indexed_entries = [{**e, "bar_idx": date_to_idx[e["sig_date"]]} for e in raw_entries]
+    dedup_entries = purge_overlapping_signals(indexed_entries, cooldown_bars=MAX_HOLD_DAYS, ticker_key="code", bar_idx_key="bar_idx")
+
+    eval_trades = []
+    for ent in dedup_entries:
         df_px = ohlcv_map.get(ent["ticker"])
         if df_px is None or df_px.empty:
             continue
         sig_ts = pd.to_datetime(ent["sig_date"])
-        # 尋找訊號日當天或之後最近一個交易日作為進場日
+        # 尋找訊號日當天或之後最近一個交易日作為進場日（嚴格檢查真實開盤價）
         future = df_px[df_px.index >= sig_ts]
         if future.empty:
             continue
         entry_dt = future.index[0]
         entry_open = float(future["Open"].iloc[0])
         if not (np.isfinite(entry_open) and entry_open > 0):
-            entry_open = float(future["Close"].iloc[0])
+            continue
 
         # 跳空逾 +3% 依紀律放棄進場
         if np.isfinite(ent["prev_close"]) and ent["prev_close"] > 0:
             if (entry_open / ent["prev_close"] - 1.0) > 0.03:
                 continue
 
-        window = future.iloc[:MAX_HOLD_DAYS]
+        buy_eff = entry_open * (1.0 + SLIPPAGE_ONE_WAY)
+        window = future.iloc[: MAX_HOLD_DAYS + 1]
         exit_dt = window.index[-1]
-        exit_px = float(window["Close"].iloc[-1])
-        reason = f"滿{len(window)}日結算" if len(window) >= MAX_HOLD_DAYS else f"持有中(第{len(window)}日)"
+        raw_exit_px = float(window["Close"].iloc[-1])
+        reason = f"滿{min(len(future), MAX_HOLD_DAYS)}日隔日開盤結算" if len(future) > MAX_HOLD_DAYS else f"持有中(第{len(future)}日)"
+        if len(future) > MAX_HOLD_DAYS:
+            nxt_o = float(future["Open"].iloc[MAX_HOLD_DAYS])
+            if np.isfinite(nxt_o) and nxt_o > 0:
+                exit_dt = future.index[MAX_HOLD_DAYS]
+                raw_exit_px = nxt_o
 
-        for dt_i, row_i in window.iterrows():
-            cl = float(row_i["Close"])
-            if np.isfinite(cl) and (cl / entry_open - 1.0) <= -DEFAULT_SL_PCT:
-                exit_dt = dt_i
-                exit_px = cl
-                reason = "收盤-7%硬停損"
+        peak_cl = buy_eff
+        for i_day in range(min(len(future), MAX_HOLD_DAYS)):
+            cl = float(future["Close"].iloc[i_day])
+            if not (np.isfinite(cl) and cl > 0):
+                continue
+            if cl > peak_cl:
+                peak_cl = cl
+            cur_ret = cl / buy_eff - 1.0
+            peak_ret = peak_cl / buy_eff - 1.0
+            drop_from_peak = cl / peak_cl - 1.0
+
+            trig_reason = None
+            if cur_ret <= -DEFAULT_SL_PCT:
+                trig_reason = f"T+1開盤(-{int(DEFAULT_SL_PCT*100)}%硬停損)"
+            elif peak_ret >= TRAIL_ARM_PCT and drop_from_peak <= -TRAIL_DROP_PCT:
+                trig_reason = "T+1開盤(移動停利+12%/-6%)"
+
+            if trig_reason:
+                # 嚴格 T+1 開盤出場（若次日尚無資料則暫以當日收盤估算）
+                if i_day + 1 < len(future):
+                    nxt_o = float(future["Open"].iloc[i_day + 1])
+                    exit_dt = future.index[i_day + 1]
+                    raw_exit_px = nxt_o if (np.isfinite(nxt_o) and nxt_o > 0) else cl
+                else:
+                    exit_dt = future.index[i_day]
+                    raw_exit_px = cl
+                reason = trig_reason
                 break
 
-        net_ret = ((exit_px / entry_open) * (1.0 - SELL_FEE - STOCK_TAX) / (1.0 + BUY_FEE) - 1.0) * 100.0
+        sell_eff = raw_exit_px * (1.0 - SLIPPAGE_ONE_WAY)
+        net_ret = ((sell_eff * (1.0 - SELL_FEE - STOCK_TAX)) / (buy_eff * (1.0 + BUY_FEE)) - 1.0) * 100.0
         eval_trades.append(
             {
                 "訊號日": ent["sig_date"],
@@ -455,7 +502,7 @@ def track_short_history_performance(history_dir: Path) -> dict:
                 "代號": ent["code"],
                 "名稱": ent["name"],
                 "開盤進場價": round(entry_open, 2),
-                "出場/最新價": round(exit_px, 2),
+                "出場/最新價": round(raw_exit_px, 2),
                 "淨報酬(%)": round(net_ret, 2),
                 "狀態": reason,
             }

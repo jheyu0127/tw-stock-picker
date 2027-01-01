@@ -13,15 +13,16 @@ import requests
 import yfinance as yf
 
 # ==========================================
-# 1. 架構 1 核心參數設定（50% 0050 遲滯擇時 + 50% 龍頭動能營收 Top 4｜v4.4 去過度擬合實證版）
+# 1. 架構 1 核心參數設定（50% 0050 遲滯擇時 + 50% 龍頭動能營收 Top 4｜v4.5 Skip-5 去過度擬合實證版）
 # ==========================================
 TOTAL_BUDGET = 100000            # 總預算（新台幣 10 萬元）
 CORE_RATIO = 0.50                # 核心部位：0050 擇時（50%）
 SAT_RATIO = 0.50                 # 衛星部位：龍頭動能＋持續營收（50%）
 TOP_N = 4                        # 滿倉期衛星最多持股檔數（10 萬本金零股最優解；半倉期自動縮為 Top 2）
-RANK_BUFFER_HOLD_N = 10          # v4.4：換股緩衝放寬至前 10 名續抱（降低零股來回 0.88% 稅費滑價摩擦）
-TREND_R2_SUBWEIGHT = 0.25        # v4.3/v4.4：60 日趨勢平滑度 R² 佔動能子權重（保守維持 0.25，拒絕事後追高調參）
-SWITCH_HYST_PCT = 0.015          # v4.4：0050 均線 ±1.5% 防洗盤遲滯帶（10 年實證將 2018 震盪虧損砍半、MDD 壓至 -27.3%）
+RANK_BUFFER_HOLD_N = 10          # v4.4/v4.5：換股緩衝放寬至前 10 名續抱（降低零股來回 0.88% 稅費滑價摩擦）
+SKIP_RECENT_DAYS = 5             # v4.5：動能計算剔除近 5 個交易日短線反轉噪音（10 年 PIT 實證 CAGR 升至 +21.34%、MDD 降至 -31.33%、2022 熊市僅 -1.6%）
+TREND_R2_SUBWEIGHT = 0.25        # v4.3/v4.5：60 日趨勢平滑度 R² 佔動能子權重（保守維持 0.25，拒絕事後追高調參）
+SWITCH_HYST_PCT = 0.015          # v4.4/v4.5：0050 均線 ±1.5% 防洗盤遲滯帶（10 年實證將 2018 震盪虧損砍半、MDD 壓至 -31.3%）
 HISTORY_DIR = "history"          # 歷史選股快照資料夾（供讀取上期持股）
 LONG_TERM_HOLDINGS_FILE = "long_term_holdings.csv"  # 真實長線持股紀錄檔（優先作為換股緩衝與再平衡對帳依據）
 REBALANCE_MIN_DELTA_TWD = 3000   # 續抱微調門檻（差額 < 3,000 元免動，節省零股手續費與稅金）
@@ -54,6 +55,8 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 }
 
+from core.config import load_dotenv_file as _core_load_dotenv_file
+
 BASE_DIR = Path(__file__).resolve().parent
 
 _YF_SESSION = requests.Session()
@@ -64,19 +67,8 @@ _FM_SESSION.headers.update(HEADERS)
 
 
 def load_dotenv_file(env_path: Path | None = None) -> None:
-    """輕量載入專案根目錄 .env 檔案（不額外依賴 python-dotenv）"""
-    target = env_path or (BASE_DIR / ".env")
-    if not target.exists():
-        return
-    for raw_line in target.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = value
+    """輕量載入專案根目錄 .env 檔案（統一委派 core.config，避免重複實作）"""
+    _core_load_dotenv_file(env_path or (BASE_DIR / ".env"))
 
 
 # ==========================================
@@ -1604,8 +1596,14 @@ def select_satellite_stocks(
             else:
                 avg_val_20 = float(row["TradeValue"])
 
-            mom60 = last_c / float(c.iloc[-61]) - 1.0
-            mom120 = last_c / float(c.iloc[-121]) - 1.0
+            # v4.5：Skip-5 動能（剔除近 5 個交易日短線反轉噪音，10 年 PIT 實證顯著提升 Sharpe 與 2022 防禦力）
+            if SKIP_RECENT_DAYS > 0 and len(c) >= 121 + SKIP_RECENT_DAYS:
+                base_skip = float(c.iloc[-1 - SKIP_RECENT_DAYS])
+                mom60 = base_skip / float(c.iloc[-61 - SKIP_RECENT_DAYS]) - 1.0
+                mom120 = base_skip / float(c.iloc[-121 - SKIP_RECENT_DAYS]) - 1.0
+            else:
+                mom60 = last_c / float(c.iloc[-61]) - 1.0
+                mom120 = last_c / float(c.iloc[-121]) - 1.0
             comp_mom = 0.50 * mom60 + 0.50 * mom120
             trend_r2_60 = compute_trend_r2_60(c)
             bias20 = last_c / ma20 - 1.0
@@ -2506,7 +2504,7 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
     display_df, stats = build_portfolio_table(regime, sat_picks, exdiv_map=exdiv_map, tdcc_map=tdcc_map)
     rebalance_plan = build_rebalance_action_plan(real_holdings, display_df, market_info, regime, exdiv_map=exdiv_map)
 
-    print(f"\n5/5 === v4.4 架構 1（50% 0050 ±1.5%遲滯擇時 + 50% 動能60%/營收40% 龍頭 + 緩衝 Top {RANK_BUFFER_HOLD_N}）最終配置清單 ===")
+    print(f"\n5/5 === v4.5 架構 1（50% 0050 ±1.5%遲滯擇時 + 50% Skip-5動能60%/營收40% 龍頭 + 緩衝 Top {RANK_BUFFER_HOLD_N}）最終配置清單 ===")
     print(f"主開關狀態：{regime['switch_title']}")
     print(
         f"資料狀態：TWSE 籌碼 {market_info['latest_twse_date']}（{market_info['chip_days_count']} 日累計）｜"

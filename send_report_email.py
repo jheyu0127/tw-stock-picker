@@ -17,33 +17,21 @@ import sys
 from email.message import EmailMessage
 from pathlib import Path
 
+from core.config import load_dotenv_file
+
 BASE_DIR = Path(__file__).resolve().parent
-
-
-def load_dotenv_file(env_path: Path) -> None:
-    """輕量載入專案根目錄 .env 檔案"""
-    if not env_path.exists():
-        return
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = value
 
 
 def send_report(
     report_path: Path,
     attachments: list[Path],
     subject: str | None = None,
+    to_override: str | None = None,
 ) -> None:
     """透過 Gmail SMTP (SSL 465) 寄出 HTML 週報與附件"""
     username = os.environ.get("MAIL_USERNAME", "").strip()
     password = os.environ.get("MAIL_PASSWORD", "").strip().replace(" ", "")
-    mail_to = os.environ.get("MAIL_TO", "").strip() or username
+    mail_to = (to_override or "").strip() or os.environ.get("MAIL_TO", "").strip() or username
 
     missing = [
         name
@@ -66,7 +54,7 @@ def send_report(
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     is_short = "short_term" in report_path.name.lower()
-    default_subj = f"【{today_str}台股短期】" if is_short else f"【{today_str}台股周報長線v4.4 選股趨勢TOP4】"
+    default_subj = f"【{today_str}台股短期】" if is_short else f"【{today_str}台股周報長線v4.5 選股趨勢TOP4】"
     final_subject = subject or default_subj
 
     msg = EmailMessage()
@@ -157,6 +145,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="本地端寄送台股雙引擎量化週報")
     parser.add_argument("--report", default="report.html", help="HTML 週報路徑（預設：report.html）")
     parser.add_argument("--subject", default=None, help="自訂信件主旨")
+    parser.add_argument("--to", default=None, help="指定收件信箱（覆寫 .env MAIL_TO）")
     parser.add_argument(
         "--extra-attach",
         nargs="*",
@@ -168,11 +157,13 @@ def main() -> int:
     report_file = BASE_DIR / args.report
     if "short_term" in report_file.name.lower():
         base_attach = [BASE_DIR / "short_term_picks.csv"]
-    else:
+    elif report_file.name == "report.html":
         base_attach = [BASE_DIR / "tw_all_free_picks.csv", BASE_DIR / "performance_chart.png"]
+    else:
+        base_attach = []
     attach_files = list(dict.fromkeys(base_attach + [BASE_DIR / name for name in args.extra_attach]))
     try:
-        send_report(report_file, attach_files, subject=args.subject)
+        send_report(report_file, attach_files, subject=args.subject, to_override=args.to)
         return 0
     except Exception as e:
         print(f"寄信失敗：{e}")

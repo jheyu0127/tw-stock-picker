@@ -32,21 +32,22 @@ import numpy as np
 import pandas as pd
 
 import free_tw_all_picker as picker
+from core.validation import sanitize_corporate_action_splits
 
 BASE_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BASE_DIR / "backtest_cache"
 
 INITIAL_CAPITAL = 100000.0
-POSITION_BUDGET = 25000.0        # 單筆短線零股預算 2.5 萬元（最多同時 3 筆 = 7.5 萬，留 25% 現金緩衝）
-MAX_CONCURRENT_POS = 3
-FEE_DISCOUNT = 0.55              # 電子下單 5.5 折
+POSITION_BUDGET = 25000.0        # 單筆短線零股預算 2.5 萬元（最多同時 4 筆 = 10 萬元）
+MAX_CONCURRENT_POS = 4
+FEE_DISCOUNT = 1.0               # 保守採法定全額手續費（不預設打折），零股低消 1 元
 BUY_FEE = 0.001425 * FEE_DISCOUNT
 SELL_FEE = 0.001425 * FEE_DISCOUNT
 STOCK_TAX = 0.003
-SLIPPAGE_ONE_WAY = 0.0015        # 零股單邊滑價 0.15%（來回 0.30%）
+SLIPPAGE_ONE_WAY = 0.0020        # 零股保守單邊滑價 0.20%（來回 0.40%）
 MIN_AVG_VAL_20 = 150_000_000.0   # 短線流動性門檻：20 日均成交額 >= 1.5 億元
-CLOSE_STOP_LOSS = -0.07          # 收盤跌破 -7% 隔日停損（避免盤中下影線頻繁洗盤）
-HOLD_DAYS = 7                    # 持有滿 7 個交易日時間停損
+CLOSE_STOP_LOSS = -0.10          # v4.0 放寬：收盤跌破 -10% 觸發，嚴格於 T+1 開盤出場
+HOLD_DAYS = 10                   # v4.0：持有滿 10 個交易日隔日開盤結算
 
 
 @dataclass
@@ -129,15 +130,22 @@ def load_or_fetch_ohlcv_5y(universe_size: int = 120, refresh_cache: bool = False
             continue
         c = df["Close"]
         aligned_fields["Close"][tk] = c
-        aligned_fields["Open"][tk] = df["Open"].fillna(c)
-        aligned_fields["High"][tk] = df["High"].fillna(c)
-        aligned_fields["Low"][tk] = df["Low"].fillna(c)
+        # 嚴禁以當日 Close 回填缺失 Open，避免日內前視偏誤
+        aligned_fields["Open"][tk] = df["Open"]
+        aligned_fields["High"][tk] = df["High"]
+        aligned_fields["Low"][tk] = df["Low"]
         aligned_fields["Volume"][tk] = df["Volume"].fillna(0.0)
 
     panels = {}
     for field, s_map in aligned_fields.items():
         df_f = pd.DataFrame(s_map).reindex(cal)
-        panels[field] = df_f.ffill(limit=3) if field != "Volume" else df_f.fillna(0.0)
+        if field == "Close":
+            panels[field] = df_f.ffill(limit=3)
+        elif field == "Volume":
+            panels[field] = df_f.fillna(0.0)
+        else:
+            panels[field] = df_f
+    panels, _ = sanitize_corporate_action_splits(panels)
 
     meta = {
         "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -299,9 +307,44 @@ def simulate_short_strategy(
     trades: list[TradeRecord] = []
     equity_curve = np.full(n_days - start_idx, np.nan, dtype=float)
     pending_entries: list[tuple[str, str]] = []
+    pending_exits: dict[str, str] = {}
 
     for idx in range(start_idx, n_days):
         dt = dates[idx]
+
+        # 0) 嚴格零前視：開盤優先執行 T-1 收盤觸發之硬停損或滿期結算（承受隔夜跳空與 0.20% 滑價）
+        for tk, reason in list(pending_exits.items()):
+            if tk not in positions:
+                pending_exits.pop(tk, None)
+                continue
+            op_px = panels["Open"].iloc[idx][tk]
+            vol_px = panels["Volume"].iloc[idx][tk]
+            if not (np.isfinite(op_px) and op_px > 0 and vol_px > 0):
+                continue
+            pos = positions.pop(tk)
+            pending_exits.pop(tk, None)
+            sell_px = float(op_px) * (1.0 - SLIPPAGE_ONE_WAY)
+            gross_val = pos["shares"] * sell_px
+            sell_fee = max(1.0, gross_val * SELL_FEE)
+            tax = gross_val * STOCK_TAX
+            net_proceeds = max(0.0, gross_val - sell_fee - tax)
+            cash += net_proceeds
+            gross_ret = (float(op_px) / pos["entry_px"]) - 1.0
+            net_ret = (net_proceeds / pos["cost_cash"]) - 1.0
+            trades.append(
+                TradeRecord(
+                    strategy=pos["strat"],
+                    ticker=tk,
+                    entry_date=pos["entry_date"],
+                    exit_date=dt,
+                    entry_px=pos["entry_px"],
+                    exit_px=sell_px,
+                    hold_days=idx - pos["entry_idx"],
+                    gross_ret=gross_ret,
+                    net_ret=net_ret,
+                    exit_reason=reason,
+                )
+            )
 
         # 1) 開盤執行昨日收盤產生的進場訊號
         for tk, stag in pending_entries:
@@ -311,8 +354,8 @@ def simulate_short_strategy(
             prev_close = panels["Close"].iloc[idx - 1][tk]
             if not (np.isfinite(open_px) and open_px > 0 and np.isfinite(prev_close) and prev_close > 0):
                 continue
-            # 隔日開盤跳空過高（> +4.5%）不追價
-            if (open_px / prev_close - 1.0) > 0.045:
+            # 隔日開盤跳空過高（> +3.0%）不追價
+            if (open_px / prev_close - 1.0) > 0.030:
                 continue
 
             buy_px = float(open_px) * (1.0 + SLIPPAGE_ONE_WAY)
@@ -333,8 +376,7 @@ def simulate_short_strategy(
             }
         pending_entries = []
 
-        # 2) 收盤檢查：收盤跌破 -7% 硬停損 或 滿 7 個交易日時間停損（絕不鎖死上檔獲利）
-        to_close: list[tuple[str, float, str]] = []
+        # 2) 收盤判定：收盤跌破硬停損或滿期 → 排入次日（T+1）開盤出場（杜絕同日收盤前視偏誤）
         for tk, pos in positions.items():
             hold_days = idx - pos["entry_idx"] + 1
             cl = float(panels["Close"].iloc[idx][tk])
@@ -342,35 +384,9 @@ def simulate_short_strategy(
                 continue
             curr_ret = cl / pos["entry_px"] - 1.0
             if curr_ret <= CLOSE_STOP_LOSS:
-                to_close.append((tk, cl, "收盤-7%硬停損"))
-            elif hold_days >= HOLD_DAYS or idx == n_days - 1:
-                to_close.append((tk, cl, f"滿{HOLD_DAYS}日結算"))
-
-        for tk, raw_exit_px, reason in to_close:
-            pos = positions.pop(tk)
-            sell_px = raw_exit_px * (1.0 - SLIPPAGE_ONE_WAY)
-            gross_val = pos["shares"] * sell_px
-            sell_fee = max(1.0, gross_val * SELL_FEE)
-            tax = gross_val * STOCK_TAX
-            net_proceeds = gross_val - sell_fee - tax
-            cash += net_proceeds
-
-            gross_ret = (raw_exit_px / pos["entry_px"]) - 1.0
-            net_ret = (net_proceeds / pos["cost_cash"]) - 1.0
-            trades.append(
-                TradeRecord(
-                    strategy=pos["strat"],
-                    ticker=tk,
-                    entry_date=pos["entry_date"],
-                    exit_date=dt,
-                    entry_px=pos["entry_px"],
-                    exit_px=sell_px,
-                    hold_days=idx - pos["entry_idx"] + 1,
-                    gross_ret=gross_ret,
-                    net_ret=net_ret,
-                    exit_reason=reason,
-                )
-            )
+                pending_exits[tk] = f"T+1開盤({int(CLOSE_STOP_LOSS*100)}%硬停損)"
+            elif hold_days >= HOLD_DAYS:
+                pending_exits[tk] = f"滿{HOLD_DAYS}日隔日結算"
 
         pos_val = sum(
             pos["shares"] * float(panels["Close"].iloc[idx][tk])

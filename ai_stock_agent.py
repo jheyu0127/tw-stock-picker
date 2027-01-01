@@ -34,26 +34,12 @@ import requests
 
 import free_tw_all_picker as picker
 import track_performance as tracker
+from core.config import load_dotenv_file
 
 BASE_DIR = Path(__file__).resolve().parent
 HTTP_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 }
-
-
-def load_dotenv_file(env_path: Path) -> None:
-    """輕量載入專案根目錄 .env 檔案（不額外依賴 python-dotenv）"""
-    if not env_path.exists():
-        return
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = value
 
 
 # ==========================================

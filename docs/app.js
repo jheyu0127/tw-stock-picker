@@ -4,6 +4,8 @@
   const THEME_KEY = 'tw_stock_theme_v1';
   const RECENT_KEY = 'tw_stock_recent_v1';
   const RADAR_KEY = 'tw_stock_radar_v1';
+  const DISMISSED_KEY = 'tw_stock_dismissed_v1';
+  const SYNCED_AT_KEY = 'tw_stock_synced_at_v1';
 
   const SECTOR_ACCENT = {
     radar: '#ec4899',
@@ -30,7 +32,9 @@
     records: loadJson(STORAGE_KEY, []),
     recentCodes: loadJson(RECENT_KEY, []),
     radarStocks: loadJson(RADAR_KEY, []),
-    syncedAt: '',
+    dismissedIds: new Set(loadJson(DISMISSED_KEY, [])),
+    syncedAt: localStorage.getItem(SYNCED_AT_KEY) || '',
+    lastDeleted: null,
     keypadInput: '',
     draft: null
   };
@@ -87,13 +91,97 @@
     return Number(p).toFixed(dec);
   }
 
+  function escapeHtml(val) {
+    return String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function saveDismissed() {
+    localStorage.setItem(DISMISSED_KEY, JSON.stringify(Array.from(state.dismissedIds).slice(-200)));
+  }
+
+  function updateSyncStatusLabel() {
+    const el = document.getElementById('syncStatusSub');
+    if (!el) return;
+    el.textContent = state.syncedAt ? `最後同步：${state.syncedAt}` : '尚未同步雲端資料';
+  }
+
+  function getActiveHeldCodeSet() {
+    // GitHub 持股（gh-*-hold-*）代表目前開倉部位；手動買賣以淨股數（買進 - 賣出 > 0）判定持有中
+    const held = new Set();
+    const manualNet = new Map();
+    state.records.forEach((r) => {
+      if (r.source === 'github' || String(r.id || '').startsWith('gh-')) {
+        if (r.action === 'buy' && (r.shares || 0) > 0) held.add(r.code);
+        return;
+      }
+      if (r.action === 'buy') {
+        manualNet.set(r.code, (manualNet.get(r.code) || 0) + (Number(r.shares) || 0));
+      } else if (r.action === 'sell') {
+        manualNet.set(r.code, (manualNet.get(r.code) || 0) - (Number(r.shares) || 0));
+      }
+    });
+    manualNet.forEach((netShares, code) => {
+      if (netShares > 0) held.add(code);
+    });
+    return held;
+  }
+
+  function computeNetPortfolioAmount() {
+    // GitHub 持股直接計入；手動買賣則依個股淨持倉股數 × 加權買進均價計算，避免已賣出部位灌水
+    let total = 0;
+    const manualPos = new Map(); // code -> { buyShares, buyCost, sellShares }
+    state.records.forEach((r) => {
+      const sh = Number(r.shares) || 0;
+      const px = Number(r.price) || 0;
+      if (r.source === 'github' || String(r.id || '').startsWith('gh-')) {
+        if (r.action === 'buy' && sh > 0 && px > 0) total += sh * px;
+        return;
+      }
+      if (r.action !== 'buy' && r.action !== 'sell') return;
+      const entry = manualPos.get(r.code) || { buyShares: 0, buyCost: 0, sellShares: 0 };
+      if (r.action === 'buy') {
+        entry.buyShares += sh;
+        entry.buyCost += sh * px;
+      } else {
+        entry.sellShares += sh;
+      }
+      manualPos.set(r.code, entry);
+    });
+    manualPos.forEach((p) => {
+      const netSh = Math.max(0, p.buyShares - p.sellShares);
+      if (netSh > 0 && p.buyShares > 0) {
+        const avgBuy = p.buyCost / p.buyShares;
+        total += netSh * avgBuy;
+      }
+    });
+    return total;
+  }
+
   let toastTimer = null;
-  function showToast(msg) {
+  function showToast(msg, options = {}) {
     const el = document.getElementById('toast');
-    el.textContent = msg;
+    const textEl = document.getElementById('toastText');
+    const undoBtn = document.getElementById('toastUndoBtn');
+    if (textEl) {
+      textEl.textContent = msg;
+    } else {
+      el.textContent = msg;
+    }
+    if (undoBtn) {
+      undoBtn.classList.toggle('hidden', !options.showUndo);
+    }
     el.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    toastTimer = setTimeout(() => {
+      el.classList.remove('show');
+      if (undoBtn) undoBtn.classList.add('hidden');
+      state.lastDeleted = null;
+    }, options.showUndo ? 5000 : 2600);
   }
 
   function vibrateLight() {
@@ -124,14 +212,28 @@
     return Array.from(map.values());
   }
 
-  // Merge synced GitHub data into local state without losing manual picks
+  // Merge synced GitHub data into local state without losing manual picks or keeping stale ghost holdings
   function mergeGitHubPayload(payload, silent = false) {
     if (!payload || !Array.isArray(payload.records)) return;
 
-    const existingMap = new Map(state.records.map((r) => [r.id, r]));
-    let addedCount = 0;
+    const incomingIds = new Set(payload.records.map((item) => item.id));
+    const existingMap = new Map();
 
+    // 1. 保留所有本機手動紀錄；GitHub 來源紀錄僅保留仍存在於最新 payload 中者（徹底消除已清倉鬼影持股）
+    state.records.forEach((r) => {
+      const isGh = r.source === 'github' || String(r.id || '').startsWith('gh-');
+      if (!isGh || incomingIds.has(r.id)) {
+        existingMap.set(r.id, r);
+      }
+    });
+
+    let addedCount = 0;
     payload.records.forEach((item) => {
+      // 使用者主動刪除（隱藏）的 GitHub 觀察名單不再自動復活
+      if (item.action === 'watch' && state.dismissedIds.has(item.id)) {
+        existingMap.delete(item.id);
+        return;
+      }
       if (!existingMap.has(item.id)) {
         addedCount++;
       }
@@ -139,7 +241,7 @@
       existingMap.set(item.id, item);
     });
 
-    // Sort: newest date first, then manual picks, then buy > sell > watch
+    // Sort: newest date first, then buy > sell > watch
     const actionRank = { buy: 3, sell: 2, watch: 1 };
     state.records = Array.from(existingMap.values()).sort((a, b) => {
       if (b.date !== a.date) return (b.date || '').localeCompare(a.date || '');
@@ -153,9 +255,14 @@
       state.radarStocks = payload.radarStocks;
       localStorage.setItem(RADAR_KEY, JSON.stringify(state.radarStocks));
     }
-    state.syncedAt = payload.syncedAt || '';
+    if (payload.syncedAt) {
+      state.syncedAt = payload.syncedAt;
+      localStorage.setItem(SYNCED_AT_KEY, state.syncedAt);
+    }
 
     saveRecords();
+    updateSyncStatusLabel();
+    renderSectors();
     renderStocks();
     if (state.view === 'records') renderRecords();
 
@@ -244,9 +351,9 @@
         } catch {}
       }
       if (location.protocol.startsWith('http')) {
-        // 先嘗試本機即時同步 API（localhost / 區網）
+        // 先嘗試本機即時同步 API（優先 POST，相容舊版伺服器）
         try {
-          const apiRes = await fetch(`/api/sync?t=${Date.now()}`, { cache: 'no-store' });
+          const apiRes = await fetch(`/api/sync?t=${Date.now()}`, { method: 'POST', cache: 'no-store' });
           if (apiRes.ok) {
             const data = await apiRes.json();
             mergeGitHubPayload(data, false);
@@ -361,9 +468,7 @@
   // Render Stocks Grid
   function renderStocks() {
     const grid = document.getElementById('stockGrid');
-    const boughtCodeSet = new Set(
-      state.records.filter((r) => r.action === 'buy').map((r) => r.code)
-    );
+    const boughtCodeSet = getActiveHeldCodeSet();
 
     let list = [];
 
@@ -418,14 +523,14 @@
         }
 
         return `
-          <button class="stock-card ${isHeld ? 'picked-today' : ''}" style="--card-accent:${accent}" data-code="${s.code}" data-name="${s.name}" data-price="${displayPrice}" type="button">
+          <button class="stock-card ${isHeld ? 'picked-today' : ''}" style="--card-accent:${accent}" data-code="${escapeHtml(s.code)}" data-name="${escapeHtml(s.name)}" data-price="${Number(displayPrice) || 0}" type="button">
             <div class="stock-card-top">
-              <span class="stock-code">${s.code}</span>
+              <span class="stock-code">${escapeHtml(s.code)}</span>
               <span class="stock-price">${formatPrice(displayPrice)}</span>
             </div>
-            <div class="stock-name">${s.name}</div>
+            <div class="stock-name">${escapeHtml(s.name)}</div>
             <div class="stock-card-footer">
-              <span>${subLabel}</span>
+              <span>${escapeHtml(subLabel)}</span>
               <span class="quick-add-pill">${isHeld ? '加碼/賣出' : actionBadgeText}</span>
             </div>
           </button>
@@ -546,12 +651,15 @@
 
     const submitBtn = document.getElementById('submitRecordBtn');
     submitBtn.className = `submit-btn ${d.action}`;
+    const isEdit = Boolean(d.editingId);
     if (isWatch) {
-      submitBtn.textContent = `加入觀察清單（參考價 ${formatPrice(d.price)}）`;
+      submitBtn.textContent = isEdit
+        ? `儲存修改（觀察參考價 ${formatPrice(d.price)}）`
+        : `加入觀察清單（參考價 ${formatPrice(d.price)}）`;
     } else {
       const shares = d.unit === 'lot' ? d.qty * 1000 : d.qty;
       const total = shares * d.price;
-      const verb = d.action === 'buy' ? '確認買進' : '確認賣出';
+      const verb = isEdit ? '儲存修改' : d.action === 'buy' ? '確認買進' : '確認賣出';
       submitBtn.textContent = `${verb}（估算 ${formatMoney(total)}）`;
     }
   }
@@ -561,21 +669,40 @@
     if (!d) return;
     vibrateLight();
     const shares = d.action === 'watch' ? 0 : d.unit === 'lot' ? d.qty * 1000 : d.qty;
-    const rec = {
-      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      code: d.code,
-      name: d.name,
-      action: d.action,
-      unit: d.unit,
-      qty: d.action === 'watch' ? 0 : d.qty,
-      shares,
-      price: d.price,
-      date: d.date,
-      reasons: d.reasons,
-      confidence: d.confidence,
-      createdAt: Date.now()
-    };
-    state.records.unshift(rec);
+    const isEdit = Boolean(d.editingId);
+    if (isEdit) {
+      const idx = state.records.findIndex((r) => r.id === d.editingId);
+      if (idx >= 0) {
+        const old = state.records[idx];
+        state.records[idx] = {
+          ...old,
+          action: d.action,
+          unit: d.unit,
+          qty: d.action === 'watch' ? 0 : d.qty,
+          shares,
+          price: d.price,
+          date: d.date,
+          reasons: d.reasons,
+          confidence: d.confidence
+        };
+      }
+    } else {
+      const rec = {
+        id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        code: d.code,
+        name: d.name,
+        action: d.action,
+        unit: d.unit,
+        qty: d.action === 'watch' ? 0 : d.qty,
+        shares,
+        price: d.price,
+        date: d.date,
+        reasons: d.reasons,
+        confidence: d.confidence,
+        createdAt: Date.now()
+      };
+      state.records.unshift(rec);
+    }
     saveRecords();
     saveRecent(d.code);
     closeRecordModal();
@@ -585,7 +712,7 @@
       renderStocks();
     }
     const actionLabel = d.action === 'buy' ? '買進' : d.action === 'sell' ? '賣出' : '觀察';
-    showToast(`✅ 已記錄：${d.code} ${d.name}（${actionLabel}）`);
+    showToast(isEdit ? `✏️ 已更新：${d.code} ${d.name}（${actionLabel}）` : `✅ 已記錄：${d.code} ${d.name}（${actionLabel}）`);
   }
 
   // Render Records View
@@ -595,7 +722,7 @@
 
     const buyList = all.filter((r) => r.action === 'buy');
     const watchList = all.filter((r) => r.action === 'watch');
-    const totalBuyAmt = buyList.reduce((sum, r) => sum + r.shares * r.price, 0);
+    const totalBuyAmt = computeNetPortfolioAmount();
 
     document.getElementById('statTotal').textContent = all.length;
     document.getElementById('statBuy').textContent = buyList.length;
@@ -659,44 +786,52 @@
             : '';
 
         const reasonsHtml = (r.reasons || [])
-          .map((id) => `<span class="reason-pill">${reasonMap.get(id) || id}</span>`)
+          .map((id) => `<span class="reason-pill">${escapeHtml(reasonMap.get(id) || id)}</span>`)
           .join('');
 
-        const metaBox = r.meta ? `<div class="pick-note-box">${r.meta}</div>` : '';
+        const metaBox = r.meta ? `<div class="pick-note-box">${escapeHtml(r.meta)}</div>` : '';
+        const safeId = escapeHtml(r.id);
+        const safeAction = ['buy', 'sell', 'watch'].includes(r.action) ? r.action : 'watch';
+        const isManual = !(r.source === 'github' || String(r.id || '').startsWith('gh-'));
 
         const followUpBtn =
-          r.action === 'watch'
-            ? `<button class="mini-btn buy" data-convert-buy="${r.id}" type="button">實際買進</button>`
-            : r.action === 'buy'
-            ? `<button class="mini-btn sell" data-convert-sell="${r.id}" type="button">記錄賣出</button>`
+          safeAction === 'watch'
+            ? `<button class="mini-btn buy" data-convert-buy="${safeId}" type="button">實際買進</button>`
+            : safeAction === 'buy'
+            ? `<button class="mini-btn sell" data-convert-sell="${safeId}" type="button">記錄賣出</button>`
             : '';
 
+        const editBtn = isManual
+          ? `<button class="mini-btn edit" data-edit-id="${safeId}" type="button">編輯</button>`
+          : '';
+
         return `
-          <article class="pick-item ${r.action}">
+          <article class="pick-item ${safeAction}">
             <div class="pick-header">
               <div>
                 <div class="pick-title-row">
-                  <span class="action-tag ${r.action}">${actionText}</span>
+                  <span class="action-tag ${safeAction}">${actionText}</span>
                   ${stratBadge}
-                  <span class="stock-code">${r.code}</span>
-                  <span class="pick-stock-name">${r.name}</span>
+                  <span class="stock-code">${escapeHtml(r.code)}</span>
+                  <span class="pick-stock-name">${escapeHtml(r.name)}</span>
                 </div>
                 <div class="pick-meta" style="margin-top:5px;">
-                  📅 ${r.date} ・ 信心 ${stars}
+                  📅 ${escapeHtml(r.date)} ・ 信心 ${stars}
                 </div>
               </div>
               <div class="pick-amount">
                 <div class="pick-total">${totalHtml}</div>
-                <div class="pick-unit">${unitText}</div>
+                <div class="pick-unit">${escapeHtml(unitText)}</div>
               </div>
             </div>
             ${metaBox}
             ${reasonsHtml ? `<div class="pick-reasons">${reasonsHtml}</div>` : ''}
             <div class="pick-footer">
-              <span class="pick-meta">${r.action === 'watch' ? 'GitHub 自動追蹤觀察' : `共 ${r.shares.toLocaleString()} 股`}</span>
+              <span class="pick-meta">${safeAction === 'watch' ? 'GitHub 自動追蹤觀察' : `共 ${(Number(r.shares) || 0).toLocaleString()} 股`}</span>
               <div class="pick-item-actions">
+                ${editBtn}
                 ${followUpBtn}
-                <button class="mini-btn danger" data-delete-id="${r.id}" type="button">刪除</button>
+                <button class="mini-btn danger" data-delete-id="${safeId}" type="button">${!isManual && safeAction === 'watch' ? '隱藏' : '刪除'}</button>
               </div>
             </div>
           </article>
@@ -734,8 +869,8 @@
     let html = matches
       .map(
         (s) => `
-      <button class="match-row" data-kcode="${s.code}" data-kname="${s.name}" data-kprice="${s.price}" type="button">
-        <span><span class="stock-code">${s.code}</span> ${s.name}</span>
+      <button class="match-row" data-kcode="${escapeHtml(s.code)}" data-kname="${escapeHtml(s.name)}" data-kprice="${Number(s.price) || 0}" type="button">
+        <span><span class="stock-code">${escapeHtml(s.code)}</span> ${escapeHtml(s.name)}</span>
         <span>${formatPrice(s.price)} ➔</span>
       </button>
     `
@@ -744,9 +879,10 @@
 
     const exactExists = catalog.some((s) => s.code === val);
     if (val.length >= 4 && !exactExists) {
+      const safeVal = escapeHtml(val);
       html += `
-        <button class="match-row" data-kcode="${val}" data-kname="自選股 ${val}" data-kprice="50" type="button">
-          <span>➕ 直接記錄代號 <strong>${val}</strong></span>
+        <button class="match-row" data-kcode="${safeVal}" data-kname="自選股 ${safeVal}" data-kprice="50" type="button">
+          <span>➕ 直接記錄代號 <strong>${safeVal}</strong></span>
           <span>去記錄 ➔</span>
         </button>
       `;
@@ -1043,10 +1179,39 @@
       const delBtn = e.target.closest('[data-delete-id]');
       if (delBtn) {
         const id = delBtn.dataset.deleteId;
-        state.records = state.records.filter((r) => r.id !== id);
+        const idx = state.records.findIndex((r) => r.id === id);
+        if (idx < 0) return;
+        const [removed] = state.records.splice(idx, 1);
+        const isGhWatch = (removed.source === 'github' || String(removed.id || '').startsWith('gh-')) && removed.action === 'watch';
+        if (isGhWatch) {
+          state.dismissedIds.add(removed.id);
+          saveDismissed();
+        }
+        state.lastDeleted = { record: removed, index: idx, wasDismissed: isGhWatch };
         saveRecords();
         renderRecords();
-        showToast('🗑️ 已刪除該筆紀錄');
+        renderStocks();
+        showToast(isGhWatch ? '🙈 已隱藏該筆觀察名單' : '🗑️ 已刪除該筆紀錄', { showUndo: true });
+        return;
+      }
+
+      const editBtn = e.target.closest('[data-edit-id]');
+      if (editBtn) {
+        const rec = state.records.find((r) => r.id === editBtn.dataset.editId);
+        if (!rec) return;
+        openRecordModal({
+          editingId: rec.id,
+          code: rec.code,
+          name: rec.name,
+          refPrice: rec.price,
+          price: rec.price,
+          action: rec.action || 'buy',
+          unit: rec.unit || 'share',
+          qty: rec.action === 'watch' ? 1 : rec.qty || rec.shares || 1,
+          date: rec.date || getTodayStr(),
+          reasons: rec.reasons || [],
+          confidence: rec.confidence || 3
+        });
         return;
       }
 
@@ -1088,6 +1253,33 @@
       }
     });
 
+    // Toast Undo Delete
+    const undoBtn = document.getElementById('toastUndoBtn');
+    if (undoBtn) {
+      undoBtn.addEventListener('click', () => {
+        if (!state.lastDeleted) return;
+        const { record, index, wasDismissed } = state.lastDeleted;
+        state.lastDeleted = null;
+        if (wasDismissed) {
+          state.dismissedIds.delete(record.id);
+          saveDismissed();
+        }
+        state.records.splice(Math.min(index, state.records.length), 0, record);
+        saveRecords();
+        renderRecords();
+        renderStocks();
+        showToast('↩️ 已復原該筆紀錄');
+      });
+    }
+
+    // Keyboard Escape closes open modals
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (document.getElementById('recordModal').classList.contains('open')) closeRecordModal();
+      if (document.getElementById('keypadModal').classList.contains('open')) closeKeypadModal();
+      if (guideModal.classList.contains('open')) guideModal.classList.remove('open');
+    });
+
     // Export / Import
     document.getElementById('exportCsvBtn').addEventListener('click', exportCsv);
     document.getElementById('exportJsonBtn').addEventListener('click', exportJson);
@@ -1105,12 +1297,38 @@
         try {
           const parsed = JSON.parse(reader.result);
           if (!Array.isArray(parsed)) throw new Error('invalid');
-          state.records = parsed;
+          const validActions = new Set(['buy', 'sell', 'watch']);
+          const sanitized = parsed
+            .filter((item) => item && typeof item === 'object' && item.code && validActions.has(item.action))
+            .map((item) => ({
+              id: String(item.id || Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+              source: item.source === 'github' ? 'github' : undefined,
+              strategy: ['long', 'short', 'both'].includes(item.strategy) ? item.strategy : undefined,
+              code: String(item.code).trim().slice(0, 12),
+              name: String(item.name || item.code).trim().slice(0, 40),
+              action: item.action,
+              unit: item.unit === 'lot' ? 'lot' : 'share',
+              qty: Math.max(0, Number(item.qty) || 0),
+              shares: Math.max(0, Number(item.shares) || 0),
+              price: Math.max(0, Number(item.price) || 0),
+              date: /^\d{4}-\d{2}-\d{2}$/.test(String(item.date || '')) ? String(item.date) : getTodayStr(),
+              reasons: Array.isArray(item.reasons) ? item.reasons.map((x) => String(x).slice(0, 32)).slice(0, 12) : [],
+              confidence: Math.min(5, Math.max(1, Number(item.confidence) || 3)),
+              meta: item.meta ? String(item.meta).slice(0, 240) : undefined,
+              pnl: typeof item.pnl === 'number' && Number.isFinite(item.pnl) ? item.pnl : undefined,
+              retPct: typeof item.retPct === 'number' && Number.isFinite(item.retPct) ? item.retPct : undefined,
+              createdAt: Number(item.createdAt) || Date.now()
+            }));
+          if (sanitized.length === 0) throw new Error('empty');
+          const existingMap = new Map(state.records.map((r) => [r.id, r]));
+          sanitized.forEach((r) => existingMap.set(r.id, r));
+          state.records = Array.from(existingMap.values());
           saveRecords();
           renderRecords();
-          showToast(`📂 已還原 ${parsed.length} 筆紀錄`);
+          renderStocks();
+          showToast(`📂 已安全合併還原 ${sanitized.length} 筆紀錄`);
         } catch {
-          showToast('❌ 備份檔格式不正確');
+          showToast('❌ 備份檔格式不正確或無有效紀錄');
         }
       };
       reader.readAsText(file);
@@ -1120,8 +1338,10 @@
 
   // Init
   initTheme();
+  updateSyncStatusLabel();
   loadInitialSyncedData().then(() => {
     if (state.radarStocks.length === 0) state.sector = 'all';
+    updateSyncStatusLabel();
     renderSectors();
     renderQuickFilters();
     renderStocks();

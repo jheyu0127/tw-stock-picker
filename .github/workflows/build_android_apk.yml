@@ -38,7 +38,7 @@ jobs:
 
       - name: Install Capacitor dependencies
         working-directory: mobile
-        run: npm install
+        run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
 
       - name: Prepare web assets from docs/
         working-directory: mobile

@@ -43,7 +43,8 @@ def plot_backtest_comparison(results: list[dict], output_path: Path) -> None:
         "v4.0_PureMom_Base": ("#0ea5e9", "-", 1.8),
         "v4.3_OldLive_45_35_20": ("#f59e0b", "-", 2.0),
         "v4.4_Mom60_Rev40_RB10": ("#10b981", "-", 2.1),
-        "v4.4_Live_Hyst1.5_RB10": ("#1d4ed8", "-", 2.7),
+        "v4.4_Live_Hyst1.5_RB10": ("#1d4ed8", "-", 2.3),
+        "v4.5_Live_Skip5_Hyst1.5_RB10": ("#dc2626", "-", 2.8),
     }
 
     for r in results:
@@ -149,7 +150,8 @@ def run_backtest_lab(universe_size: int = 120, refresh_cache: bool = False) -> d
         ra.LedgerConfig("v4.0_PureMom_Base", "舊純價量基礎版（100% 動能，無緩衝無 R²）", top_n=4, rank_buffer_n=4, r2_weight=0.0),
         ra.LedgerConfig("v4.3_OldLive_45_35_20", "舊實盤 v4.3（45%動能+35%營收+20%投信+25%融資濾網, RB8）", top_n=4, rank_buffer_n=8, r2_weight=0.25, w_mom=0.45, w_rev=0.35, w_trust=0.20, use_margin_filter=True),
         ra.LedgerConfig("v4.4_Mom60_Rev40_RB10", "去投信追高版（60%動能R² + 40%營收, RB10）", top_n=4, rank_buffer_n=10, r2_weight=0.25, w_mom=0.60, w_rev=0.40, w_trust=0.0),
-        ra.LedgerConfig("v4.4_Live_Hyst1.5_RB10", "新實盤 v4.4（60%動能R² + 40%營收 + RB10 + 0050 ±1.5%遲滯帶）", top_n=4, rank_buffer_n=10, r2_weight=0.25, w_mom=0.60, w_rev=0.40, w_trust=0.0, switch_hyst_pct=0.015),
+        ra.LedgerConfig("v4.4_Live_Hyst1.5_RB10", "前版 v4.4（60%動能R² + 40%營收 + RB10 + 0050 ±1.5%遲滯帶）", top_n=4, rank_buffer_n=10, r2_weight=0.25, w_mom=0.60, w_rev=0.40, w_trust=0.0, switch_hyst_pct=0.015),
+        ra.LedgerConfig("v4.5_Live_Skip5_Hyst1.5_RB10", "新實盤 v4.5（Skip-5 避開近5日反轉 + 60%動能R² + 40%營收 + RB10 + ±1.5%遲滯）", top_n=4, rank_buffer_n=10, skip_recent_days=5, r2_weight=0.25, w_mom=0.60, w_rev=0.40, w_trust=0.0, switch_hyst_pct=0.015),
     ]
 
     results = []

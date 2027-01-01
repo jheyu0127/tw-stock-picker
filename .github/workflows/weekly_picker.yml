@@ -6,9 +6,15 @@ on:
     - cron: '30 11 * * 0'
   workflow_dispatch:
 
+# 所有會推送回 Repo 的排程共用同一把鎖，依序執行，避免 git push 互相衝突
+concurrency:
+  group: repo-writer
+  cancel-in-progress: false
+
 jobs:
   run-picker-and-email:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     # 必須開啟寫入權限，Actions 才能把 history 檔案推送回 Repo
     permissions:
       contents: write
@@ -21,21 +27,24 @@ jobs:
         id: tw_date
         run: echo "today=$(TZ='Asia/Taipei' date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
 
-      - name: 設定 Python 環境
+      - name: 設定 Python 環境（含 pip 快取）
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: 安裝所需套件
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: 執行台股雙引擎量化程式 (v4.4)
+      - name: 執行台股雙引擎量化程式 (v4.5)
+        id: picker
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
-        run: |
-          python free_tw_all_picker.py
+          TW_CALENDAR_STRICT: "1"
+        run: python free_tw_all_picker.py
 
       - name: 暫存本期選股快照並執行歷史對帳繪圖
         id: track_perf
@@ -50,6 +59,15 @@ jobs:
             echo "attachments=tw_all_free_picks.csv" >> "$GITHUB_OUTPUT"
           fi
 
+      # 先存檔再寄信：即使 Gmail 寄送失敗，本期選股仍會保留於 history/，對帳不會出現缺口
+      - name: 存檔 CSV 至 history/ 並同步更新 Web App 資料後推送回 Repo
+        run: |
+          mkdir -p history
+          cp tw_all_free_picks.csv "history/picks_${{ steps.tw_date.outputs.today }}.csv"
+          python build_webapp_data.py
+          bash .github/scripts/commit_push.sh "Archive weekly picks (${{ steps.tw_date.outputs.today }})" \
+            "history/picks_${{ steps.tw_date.outputs.today }}.csv" docs/synced_data.json docs/synced_data.js docs/tw-stock-picker-mobile.html
+
       - name: （選用）執行 Antigravity AI 質化分析嵌入週報
         continue-on-error: true
         env:
@@ -63,6 +81,7 @@ jobs:
           fi
 
       - name: 寄送 HTML 雙引擎週報（含 CSV 與對帳圖附件）
+        if: ${{ !cancelled() && steps.picker.outcome == 'success' }}
         uses: dawidd6/action-send-mail@v3
         with:
           server_address: smtp.gmail.com
@@ -70,26 +89,11 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "【${{ steps.tw_date.outputs.today }}台股周報長線v4.4 選股趨勢TOP4】"
+          subject: "【${{ steps.tw_date.outputs.today }}台股周報長線v4.5 選股趨勢TOP4】"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Stock Bot <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://report.html
           attachments: ${{ steps.track_perf.outputs.attachments || 'tw_all_free_picks.csv' }}
-
-      - name: 自動存檔 CSV 至 history 資料夾並推送回 Repo
-        run: |
-          mkdir -p history
-          cp tw_all_free_picks.csv "history/picks_${{ steps.tw_date.outputs.today }}.csv"
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          git add "history/picks_${{ steps.tw_date.outputs.today }}.csv"
-          if ! git diff --staged --quiet; then
-            git commit -m "Archive weekly picks (${{ steps.tw_date.outputs.today }})"
-            git pull --rebase
-            git push
-          else
-            echo "今日存檔內容無變動，略過重複提交。"
-          fi
 
       - name: 排程異常時自動寄送告警信
         if: failure()
@@ -100,9 +104,9 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "⚠️【${{ steps.tw_date.outputs.today }}排程異常】台股長線週報 v4.4 執行失敗"
+          subject: "⚠️【${{ steps.tw_date.outputs.today }}排程異常】台股長線週報 v4.5 執行失敗"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Stock Bot <${{ secrets.MAIL_USERNAME }}>"
           body: |
-            台股長線週報（monthly_picker.yml）於 ${{ steps.tw_date.outputs.today }} 執行時發生異常，請檢視執行紀錄：
+            台股長線週報（weekly_picker.yml）於 ${{ steps.tw_date.outputs.today }} 執行時發生異常，請檢視執行紀錄：
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

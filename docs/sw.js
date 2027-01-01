@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tw-stock-picker-v3';
+const CACHE_NAME = 'tw-stock-picker-v4';
 const ASSETS = [
   './',
   './index.html',
@@ -26,7 +26,11 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  // 僅快取同源 GET 請求，避免誤快取 POST / 跨網域或錯誤回應
+  if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
+
   // API 與同步資料永遠走網路優先
   if (url.pathname.includes('/api/') || url.pathname.includes('synced_data')) {
     event.respondWith(
@@ -34,11 +38,14 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
+
   event.respondWith(
     fetch(event.request)
       .then((res) => {
-        const clone = res.clone();
-        caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+        if (res && res.ok && res.type === 'basic') {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+        }
         return res;
       })
       .catch(() => caches.match(event.request))

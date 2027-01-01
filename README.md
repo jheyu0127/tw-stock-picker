@@ -1,6 +1,6 @@
 # 台股雙引擎量化選股與風控系統（tw-stock-picker-main）
 
-一套完全使用**免費官方與公開資料源**（TWSE、TPEx、FinMind、Yahoo Finance、TDCC 集保、Google News RSS）建構的台股零股量化系統，包含**長線雙引擎（v4.4 去過度擬合版）**、**1～7 日短線波段雷達與盤後出場監控**、**自選 ETF 追蹤器**，以及**零失真零股帳本回測實驗室（v5.0）**。
+一套完全使用**免費官方與公開資料源**（TWSE、TPEx、FinMind、Yahoo Finance、TDCC 集保、Google News RSS）建構的台股零股量化系統，包含**長線雙引擎（v4.5 Skip-5 去過度擬合版）**、**1～10 日短線波段雷達與盤後出場監控（v4.0 風險調整品質動能＋放寬停損利版）**、**2027 官方交易日曆**、**防重複抽樣 AFML 驗證模組（CPCV / PBO / DSR）**，以及**免打字離線 Web / Desktop / Android App**。
 
 ---
 
@@ -8,88 +8,69 @@
 
 | 類別 | 檔案 | 功能說明 |
 | :--- | :--- | :--- |
-| **長線雙引擎 (v4.4)** | `free_tw_all_picker.py` | 50% `0050` 遲滯擇時（`±1.5%`）＋ 50% 龍頭動能營收 Top 4（60% 品質動能含 25% R² ＋ 40% 持續月營收，前 10 名續抱緩衝），輸出 `report.html`、`tw_all_free_picks.csv`、`picks_summary.json` |
+| **核心共用與統計驗證** | `core/config.py`、`core/validation.py` | 統一 `.env`、台股升降檔位、民國日期轉換，以及 AFML 組合淨化交叉驗證（CPCV）、回測過度擬合機率（PBO）、平減夏普比率（DSR）、非重疊事件去重與分割斷層清理 |
+| **官方交易日曆 (2026–2027)** | `tw_calendar.py`、`tw_trading_days_2027.csv`、`tw_trading_days_2027.json` | 逐筆核對 TWSE 官方 API（2026 年 243 交易日、2027 年 242 交易日），支援 `TW_CALENDAR_STRICT=1` 嚴格模式與一鍵匯出年度交易日表 |
+| **長線雙引擎 (v4.5)** | `free_tw_all_picker.py` | 50% `0050` 遲滯擇時（`±1.5%`）＋ 50% 龍頭 **Skip-5** 品質動能（60% 含 25% R²）＋ 持續月營收（40%），前 10 名續抱緩衝 |
 | **長線績效對帳** | `track_performance.py` | 依 `history/picks_*.csv` 還原逐期真實對帳，輸出 `performance_chart.png` 與 `performance_summary.csv` |
-| **短線波段雷達 (v3.1)** | `short_term_scanner.py` | 盤前 07:30 掃描 1～7 日零股**兩段式防禦四象限滿編梯隊（B ➔ C ➔ K ➔ [防禦期 W 五日淺回檔] ➔ M 品質動能領頭羊，每日滿 4 檔率 99.8%）**：`0050` 站穩月季線且波動 `< 18%` 開滿倉（4 檔 × 2.5 萬），破月線或波動 `18%～25%` 自動降防禦半倉（4 檔 × 1.25 萬＋優先 W 補位，MDD 壓低至 `-20.1%`），整合隔夜防接刀、當沖／借券雙防雷、注意股限半倉、7 日高息除息警示、自動歸檔 `history_short/` 與個人持股總覽 |
-| **短線盤後出場監控 (v3.1)** | `short_term_exit_monitor.py` | 盤後 14:35 檢核 `short_term_holdings.csv`：觸發 `-7%` 收盤硬停損、實證寬鬆保本線（曾漲逾 `+8%` 回落 `+2%` 內提醒）、**自動串接當日 Top 4 榜單判斷「滿 7 日續榜免摩擦展期」或到期結清**，並追蹤 `history_short/` 實盤前瞻勝率 |
-| **自選 ETF 追蹤** | `etf_tracker.py` | 專屬追蹤 `00406A`、`00919`、`0050` 之 MA20/60/120 位階、ETF 專屬 0.1% 稅率損益與 30 日除息預告，輸出 `etf_tracker_report.html` |
-| **AI 質化研究員** | `ai_stock_agent.py` | 選用模組：整合近 14 日新聞與官方注意／處置公告，以多空辯論框架將質化評析嵌入 `report.html` |
-| **信件寄送器** | `send_report_email.py` | 透過 Gmail SMTP (SSL 465 / STARTTLS 587) 寄出 HTML 報表與對應附件（自動辨識長線／短線主旨與附檔） |
-| **零失真回測與審計** | `backtest_lab.py`、`robustness_audit.py`、`walkforward_10y_3factor_eval.py`、`overnight_500_10y_eval.py`、`short_term_robustness_audit.py`、`short_term_4slot_research.py` | 真實 `cash + 零股整數股` 漂移帳本、`T+1 開盤 + 0.20% 滑價`、次月 12 日延遲月營收、6 個換股日交錯平均、500 檔 10 年動態時點入池與短線四象限滿編實證 |
+| **短線波段雷達 (v4.0)** | `short_term_scanner.py` | 盤前 07:45 掃描：淘汰 10 年負期望追價（B/C/K），升級為 **W2 強勢五日淺回檔 ➔ M2 風險調整 Skip-5 品質動能**（相對 0050 強勢 RS60>0、低波動品質調整），整合隔夜防接刀、當沖／借券／相對外資賣壓防雷、資金總額上限正規化與 Top-10 續榜緩衝 |
+| **短線盤後出場監控 (v4.0)** | `short_term_exit_monitor.py` | 盤後 14:30 檢核 `short_term_holdings.csv`：**收盤硬停損放寬至 `-10%`**、取消 `+8%` 硬頂改採**參考停利 `+16%` ＋ 漲逾 `+12%` 啟動／高點回撤 `6%` 收盤價移動停利**、**滿 10 交易日 Top-10 續榜展期**、**0050 破季線 -1.5% 防禦出場**，以及去重疊＋T+1 開盤＋滑價之歷史訊號誠實對帳 |
+| **自選 ETF 追蹤** | `etf_tracker.py` | 專屬追蹤 `00406A`、`00919`、`0050` 之 MA20/60/120 位階、ETF 專屬 0.1% 稅率損益與 30 日除息預告 |
+| **AI 質化研究員** | `ai_stock_agent.py` | 選用模組：整合近 14 日新聞與官方注意／處置公告嵌入 `report.html` |
+| **信件寄送器** | `send_report_email.py` | Gmail SMTP (SSL 465 / STARTTLS 587) 寄出 HTML 報表與附件，支援 `--to` 指定收件人 |
+| **10 年嚴格實證驗證** | `model_validation_v5.py`、`model_upgrade_eval_v5.py`、`model_final_ablation_v5.py`、`backtest_lab.py`、`robustness_audit.py` | 10 年（2017–2026）寬母體 PIT 動態入池、嚴格 T+1 開盤進出、0.20% 單邊滑價、CPCV/PBO/DSR 與 Anchored Purged Walk-Forward 檢定 |
+| **自動化單元測試** | `tests/` + `.github/workflows/ci_tests.yml` | 每次 push / PR 自動驗證 2026–2027 交易日曆、防重疊統計邏輯、v4.0 出場監控與 Web App 資料轉換 |
 
 ---
 
-## 2. 環境設定（`.env`）與快速執行
+## 2. 雲端排程時間表（台北時間 UTC+8）
 
-### 2.1 `.env` 設定（參考 `.env.example`）
-```env
-FINMIND_TOKEN=你的_FinMind_免費註冊_Token
-MAIL_USERNAME=your_gmail@gmail.com
-MAIL_PASSWORD=16碼_Gmail_應用程式密碼
-MAIL_TO=收件信箱@gmail.com
-GEMINI_API_KEY=（選填，僅 ai_stock_agent.py 需要）
-```
-
-### 2.2 常用執行指令（PowerShell）
-```powershell
-# 1. 長線雙引擎週報（v4.4）並寄信
-.\.venv\Scripts\python.exe free_tw_all_picker.py
-.\.venv\Scripts\python.exe send_report_email.py --report report.html
-
-# 2. 更新自選 ETF 追蹤（00406A / 00919 / 0050）
-.\.venv\Scripts\python.exe etf_tracker.py
-
-# 3. 盤前短線雷達（自動內嵌最新個人持股總覽）並寄信
-.\.venv\Scripts\python.exe short_term_scanner.py
-.\.venv\Scripts\python.exe send_report_email.py --report short_term_report.html
-
-# 4. 盤後短線出場監控（14:35）並寄信
-.\.venv\Scripts\python.exe short_term_exit_monitor.py
-.\.venv\Scripts\python.exe send_report_email.py --report short_term_exit_report.html --subject "【台股短期出場警報】"
-
-# 5. 零失真多日交錯回測實驗室（v5.0）
-.\.venv\Scripts\python.exe backtest_lab.py
-```
-
----
-
-## 3. 自動化排程建議（Windows 工作排程器或 Antigravity `/schedule`）
-
-| 排程時間（台北時間） | 建議執行內容 | 用途 |
+| 排程時間 | Workflow | 執行內容 |
 | :--- | :--- | :--- |
-| **週一～週五 07:30** | `etf_tracker.py` ➔ `short_term_scanner.py` ➔ `send_report_email.py --report short_term_report.html` | 美股／台指夜盤收盤後，產出當日盤前短線訊號與個人持股總覽 |
-| **週一～週五 14:35** | `short_term_exit_monitor.py` ➔ 有緊急警報時寄送 `short_term_exit_report.html` | 盤後立即檢核 `-7%` 收盤硬停損、保本線與滿 7 交易日到期 |
-| **每週六 09:00**（換股週：每月 14～20 日） | `free_tw_all_picker.py` ➔ `track_performance.py` ➔ `send_report_email.py --report report.html` | 產出長線 `v4.4` 週報、再平衡清單與真實對帳曲線 |
+| **週一～週五 07:45** | `short_term_radar.yml` | 交易日檢核（`TW_CALENDAR_STRICT=1`）➔ `etf_tracker.py` ➔ `short_term_exit_monitor.py` ➔ `short_term_scanner.py` (v4.0) ➔ 歸檔並更新 Web App ➔ 寄送早報 |
+| **週一～週五 14:30** | `short_term_exit_monitor.yml` | 交易日檢核（`TW_CALENDAR_STRICT=1`）➔ `short_term_exit_monitor.py` (v4.0) ➔ 寄送盤後出場警報或每日持股損益 |
+| **每週日 19:30** | `weekly_picker.yml` | `free_tw_all_picker.py` (v4.5) ➔ `track_performance.py` ➔ 歸檔並更新 Web App ➔ 寄送長線週報 |
+| **每次 Push / PR** | `ci_tests.yml` | 自動執行 2027 交易日曆檢核與 `python -m unittest discover -s tests -v` |
 
 ---
 
-## 4. 去過度擬合實證基準（誠實期望值備忘）
+## 3. 10 年期去重複／零前視實證基準（2017-07 ～ 2026-12｜239 檔寬母體 PIT 動態池）
 
-> 所有數據均基於 **零失真零股帳本**（`T+1 開盤成交`、單邊 `0.20%` 滑價、零股取整、`3%` 免微調門檻、`T+1` 停損出場、Sharpe 扣除 `1.5%` 無風險利率）。
+> 所有數據均嚴格採用：**Point-in-Time 動態流動性入池**、**嚴格 T+1 開盤進場與出場**、**法定全額手續費＋0.30% 證交稅＋單邊 0.20% 零股滑價（來回 ~0.985%）**、**零股整數取整**、**Sharpe 扣除 1.5% 無風險利率**，並修復 Yahoo 分割斷層與剔除重疊訊號膨脹。
 
-### 4.1 長線雙引擎 `v4.4`：10 年期 × 500 檔母體動態時點 Top 120（`2017-07 ～ 2026-12`）
-- **`0050` 純買進持有**：10 年 CAGR `+20.37%`｜MDD `-33.83%`｜2022 熊市區間 **`-31.3%`**｜2020 Q1 **`-19.5%`**
-- **`v4.4` 實盤版（60% 動能R² + 40% 營收 + RB10 + `±1.5%` 遲滯帶）**：
-  - 10 年 6 換股日均 CAGR **`+16.95% ± 1.73%`**（318 檔大型母體為 `+21.06% ± 1.72%`）
-  - 2022 升息熊市區間僅 **`-10.1%`**（MDD `-11.3%`，大幅躲過主跌段）、2018 貿易戰震盪年 **`-21.4%`**（優於無遲滯帶 `-29.9%`）、10 年交易摩擦壓低至 `40.55%`（較 `v4.0` 省下 `16.46%`）。
-  - **實務認知**：在單一多頭期回測容易出現 40%～50% 幻覺；經歷完整 10 年空頭洗禮並消除存活者偏差後，合理長期年化期望值應設定在 **`17% ～ 21%`**，核心價值在於**系統性大空頭（如 2020、2022）時能守住本金**。
+### 3.1 長線雙引擎 `v4.5`（PIT Top 120 × 6 換股日交錯平均）
+| 策略版本 | 10 年 6 日均 CAGR | 均 MDD | Sharpe (DSR) | Calmar | 2020 熔斷 | 2022 熊市 | 2025–2026 OOS |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `0050` 純買進持有 | `+20.69% ± 0.00%` | `-33.83%` | `0.93` (0.99) | `0.61` | `-19.5%` | `-31.3%` | `+95.2%` |
+| 前版 `v4.4`（無 Skip-5） | `+19.02% ± 3.20%` | `-33.37%` | `0.86` (0.99) | `0.58` | `-12.9%` | `-8.8%` | `+123.1%` |
+| **🏆 新實盤 `v4.5`（加入 Skip-5）** | **`+21.34% ± 2.60%`** | **`-31.33%`** | **`0.95` (1.00)** | **`0.69`** | **`-13.0%`** | **`-1.6%`** | **`+136.4%`** |
 
-### 4.2 短線 1～7 日零股波段 `v3.0`：Top 200 × 4 年四象限滿編實證（含當沖 `<45%` ＋ 借券 `<3%` ＋ `T+1` 停損）
-- **四象限正期望梯隊獨立檢定（每日雷達 Top-4 實選｜IS `2022–2024` vs Pure OOS `2025–2026`）**：
-  - **✅ Tier 1 訊號 B（帶量突破 20 日高）**：全期 `n=223`｜**PF `1.36`**（`+0.94%/筆`）｜IS `PF 1.51`、OOS `PF 1.10`
-  - **✅ Tier 2 訊號 C（強勢回測 10 日線）**：全期 `n=576`｜**PF `1.54`**（`+1.29%/筆`）｜IS `PF 1.20`、OOS `PF 2.06`
-  - **✅ Tier 3 訊號 K（多頭 RSI2<25 超跌轉紅）**：全期 `n=218`｜**PF `1.46`**（`+0.93%/筆`）｜IS `PF 1.17`、OOS `PF 1.80`
-  - **✅ Tier 4 訊號 M（品質動能營收領頭羊）**：全期 `n=2,424`｜**PF `1.27`**（`+0.71%/筆`）｜IS `PF 1.02`、OOS `PF 1.61`｜**單獨滿 4 檔覆蓋率 `99.7%`**
-  - **🛑 已淘汰舊訊號 T／D（投信連買／投信順勢）**：Top-4 全期 **PF `0.79`／`0.82`**（`-0.42%`／`-0.36%/筆`，IS 與 OOS 皆負期望）
-- **4 檔滿編組合（4 × 2.5 萬 ＝ 10 萬元，相關係數 `≤ 0.70` 去重）**：
-  - **舊版 `v1`（B+C+T+D 負期望湊數）**：滿 4 檔率 `98.2%`｜CAGR **`-9.38%`**｜MDD `-58.39%`｜全期 `PF 0.84`
-  - **前版 `v2`（僅用 B+C）**：CAGR `+32.39%`｜全期 `PF 1.70`，但**每日滿 4 檔率僅 `8.4%`（日均僅 `1.25` 檔）**
-  - **🏆 新版 `v3.1`（兩段式防禦半倉 ＋ 防禦期 W 五日淺回檔補位 ＋ 7 日續榜免換倉）**：**每日滿 4 檔率 `99.8%`**｜CAGR **`+27.18%`**｜**MDD 大幅壓低至 `-20.13%`**（較 `v3.0` `-35.83%` 少跌 `15.7%`）｜**Calmar 升至 `1.35`、Sharpe 升至 `1.39`、全期 PF 升至 `1.74`**（IS `PF 1.81`、OOS `PF 1.66`）。同時實證證實過緊的 `+5%→+1%` 保本線會洗掉大波段（年化掉 `-7.45%`），故盤後監控已調校為寬鬆 `+8%→+2%` 獲利保護提醒。
+### 3.2 短線波段 `v4.0`（PIT Top 150 × 4 檔零股實帳）
+- **重疊訊號審計發現**：舊版每日重疊評估造成原型 M 高達 `76.3%`、W 達 `52.2%` 為重複抽樣；去重並拉長至 10 年後，舊追價原型 B/C/K 全數為負期望（PF `0.87～0.94`），僅 W/M 維持正期望。
+- **放寬停損利與架構升級對照（10 年全期）**：
+| 策略版本 | 10 年 CAGR | 10 年 MDD | Sharpe | PF | 單筆期望 | 95% Bootstrap CAGR CI |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| 舊實盤（B+C+K+M｜SL -7% / 硬停利 +8% / 7日） | `-10.02%` | `-75.62%` | `-0.49` | `0.92` | `-0.29%` | `[-21.97%, +1.64%]` |
+| 舊研究 v3.1（B+C+K+M｜SL -7% / 無TP / 7日） | `-0.21%` | `-58.73%` | `+0.03` | `1.03` | `+0.11%` | `[-14.61%, +14.67%]` |
+| **🏆 新實盤 `v4.0`（W2+M2｜SL -10% / 移動+12%回撤6% / 10日 Top10續榜 / 0050破季線出場）** | **`+12.27%`** | **`-34.98%`** | **`+0.65`** | **`1.40`** | **`+1.26%`** | **`[+0.93%, +28.88%]`** |
+| Anchored Purged Walk-Forward 5 折未見 OOS（2020–2026） | **`+12.61%`** | **`-24.85%`** | **`+0.65`** | — | — | — |
 
 ---
 
-## 5. 個人持股維護檔案
-- **長線持股**：編輯 `long_term_holdings.csv`
-- **短線持股**：編輯 `short_term_holdings.csv`（買進成交後填入即可啟動每日盤後出場與保本監控）
-- **一鍵同步上雲端**：修改上述任一持股 CSV 後，執行 `.\sync_holdings.ps1`，將自動驗證格式並推送至 GitHub 雲端排程
-- **歷史快取**：皆安全存放於 `backtest_cache/`（重複執行回測時免重複下載，節省 API 額度）
+## 4. 常用執行指令（PowerShell）
+
+```powershell
+# 執行全部單元測試與 2027 交易日曆檢查
+python tw_calendar.py --check
+python -m unittest discover -s tests -v
+
+# 匯出 2027 完整交易日曆
+python tw_calendar.py --export-year 2027
+
+# 長線 v4.5 / 短線 v4.0 / 盤後監控 v4.0
+python free_tw_all_picker.py
+python short_term_scanner.py
+python short_term_exit_monitor.py
+
+# 個人持股修改後一鍵驗證並推送
+.\sync_holdings.ps1
+```

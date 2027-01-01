@@ -1,5 +1,8 @@
 name: Auto-Sync Stock Picker Web App
 
+# 注意：GitHub 規定以 GITHUB_TOKEN 推送的 commit 不會觸發其他 workflow，
+# 因此每日雷達與長線週報已在各自的存檔步驟中直接執行 build_webapp_data.py。
+# 本 workflow 負責「你手動推送」持股／清倉紀錄／網頁原始碼時的重建，以及手動觸發。
 on:
   push:
     branches: [main]
@@ -10,14 +13,25 @@ on:
       - 'long_term_trades_log.csv'
       - 'short_term_holdings.csv'
       - 'short_term_trades_log.csv'
+      - 'build_webapp_data.py'
+      - 'docs/index.html'
+      - 'docs/app.js'
+      - 'docs/styles.css'
+      - 'docs/stocks.js'
+      - 'docs/icon.svg'
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: repo-writer
+  cancel-in-progress: false
+
 jobs:
   sync-webapp:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,13 +46,5 @@ jobs:
 
       - name: Commit updated Web App data
         run: |
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          git add docs/synced_data.json docs/synced_data.js docs/tw-stock-picker-mobile.html
-          if ! git diff --staged --quiet; then
-            git commit -m "chore(webapp): auto-sync long/short watchlist and holdings"
-            git pull --rebase
-            git push
-          else
-            echo "Web App data already up to date."
-          fi
+          bash .github/scripts/commit_push.sh "chore(webapp): auto-sync long/short watchlist and holdings" \
+            docs/synced_data.json docs/synced_data.js docs/tw-stock-picker-mobile.html

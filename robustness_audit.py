@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 
 import free_tw_all_picker as picker
+from core.validation import sanitize_corporate_action_splits
 
 BASE_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BASE_DIR / "backtest_cache"
@@ -222,6 +223,8 @@ def load_or_build_clean_panels(
     panels["Volume"] = pd.DataFrame(aligned["Volume"]).reindex(cal).fillna(0.0)
     # 歷史真實新台幣成交額 = 原始未除息股價 × 股數
     panels["Turnover"] = panels["RawClose"] * panels["Volume"]
+    # 自動修復 Yahoo Finance 未回溯調整之停牌分割／減資斷層（不更動 RawClose/RawOpen）
+    panels, split_fixes = sanitize_corporate_action_splits(panels)
 
     meta = {
         "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -230,6 +233,7 @@ def load_or_build_clean_panels(
         "universe_loaded": int(panels["Close"].shape[1] - 1),
         "start_date": cal[0].strftime("%Y-%m-%d"),
         "end_date": cal[-1].strftime("%Y-%m-%d"),
+        "split_fixes_count": len(split_fixes),
     }
     pd.to_pickle(panels, cache_path)
     meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")

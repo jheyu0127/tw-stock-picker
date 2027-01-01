@@ -6,9 +6,15 @@ on:
     - cron: '30 6 * * 1-5'
   workflow_dispatch:
 
+# 唯讀排程（不推送回 Repo），僅避免同一監控重複並行
+concurrency:
+  group: short-term-exit-monitor
+  cancel-in-progress: false
+
 jobs:
   monitor-short-term-exits:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: 下載程式碼
@@ -18,10 +24,12 @@ jobs:
         id: tw_date
         run: echo "today=$(TZ='Asia/Taipei' date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
 
-      - name: 設定 Python 環境
+      - name: 設定 Python 環境（含 pip 快取）
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: 安裝所需套件
         run: |
@@ -32,8 +40,9 @@ jobs:
         id: monitor
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          TW_CALENDAR_STRICT: "1"
         run: |
-          IS_OPEN=$(python -c "import datetime, tw_calendar as c; d=datetime.datetime.strptime('${{ steps.tw_date.outputs.today }}','%Y-%m-%d').date(); print('true' if c.is_tw_trading_day(d) else 'false')")
+          IS_OPEN=$(python tw_calendar.py --is-trading-day "${{ steps.tw_date.outputs.today }}")
           if [ "$IS_OPEN" != "true" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
             echo "今日（${{ steps.tw_date.outputs.today }}）為台灣股市休市日，自動略過。"
             echo "should_send=false" >> "$GITHUB_OUTPUT"
@@ -68,7 +77,7 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "⚠️【${{ steps.tw_date.outputs.today }}排程異常】台股盤後出場監控 v3.1 執行失敗"
+          subject: "⚠️【${{ steps.tw_date.outputs.today }}排程異常】台股盤後出場監控 v4.0 執行失敗"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Short-Term Exit Alert <${{ secrets.MAIL_USERNAME }}>"
           body: |

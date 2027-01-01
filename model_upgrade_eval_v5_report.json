@@ -1,0 +1,637 @@
+{
+  "generated_at": "2027-01-02 02:34:55",
+  "elapsed_sec": 7.4,
+  "short_v4_results": [
+    {
+      "name": "V0_OldLive_BCKM_SL7_TP8",
+      "label_zh": "舊實盤｜B+C+K+M / SL-7% / TP+8% / 7日",
+      "cagr_pct": -9.33,
+      "mdd_pct": -75.05,
+      "calmar": -0.12,
+      "sharpe": -0.47,
+      "psr": 0.0791,
+      "fill4_pct": 99.9,
+      "trades": {
+        "n": 988,
+        "win_pct": 43.7,
+        "pf": 0.9,
+        "exp_pct": -0.34,
+        "avg_win_pct": 7.16,
+        "avg_loss_pct": -6.16
+      },
+      "exit_reasons": {
+        "TP": 226,
+        "SL": 259,
+        "TIME7": 503
+      },
+      "yearly_ret_pct": {
+        "2017": -17.0,
+        "2018": -41.1,
+        "2019": 15.0,
+        "2020": 37.7,
+        "2021": -31.0,
+        "2022": -10.9,
+        "2023": -17.9,
+        "2024": -14.4,
+        "2025": 2.8,
+        "2026": 17.5
+      },
+      "dsr": {
+        "observed_sharpe": -0.467,
+        "n_trials": 10,
+        "trial_sr_std": 0.318,
+        "expected_max_sr_null": 0.5,
+        "dsr_probability": 0.0017
+      },
+      "bootstrap_ci95": {
+        "cagr_ci95": [
+          -21.92,
+          2.6
+        ],
+        "sharpe_ci95": [
+          -1.15,
+          0.16
+        ],
+        "mdd_ci95": [
+          -90.19,
+          -41.94
+        ]
+      }
+    },
+    {
+      "name": "V1_Oldv31_BCKM_SL7_NoTP",
+      "label_zh": "舊v3.1｜B+C+K+M / SL-7% / 無TP / 7日",
+      "cagr_pct": -0.21,
+      "mdd_pct": -58.73,
+      "calmar": -0.0,
+      "sharpe": 0.03,
+      "psr": 0.5402,
+      "fill4_pct": 99.9,
+      "trades": {
+        "n": 876,
+        "win_pct": 42.7,
+        "pf": 1.03,
+        "exp_pct": 0.11,
+        "avg_win_pct": 8.36,
+        "avg_loss_pct": -6.04
+      },
+      "exit_reasons": {
+        "SL": 232,
+        "TIME7": 644
+      },
+      "yearly_ret_pct": {
+        "2017": 0.7,
+        "2018": -35.4,
+        "2019": 16.3,
+        "2020": 39.7,
+        "2021": -28.8,
+        "2022": -8.0,
+        "2023": -2.3,
+        "2024": -12.0,
+        "2025": 27.6,
+        "2026": 29.9
+      },
+      "dsr": {
+        "observed_sharpe": 0.033,
+        "n_trials": 10,
+        "trial_sr_std": 0.318,
+        "expected_max_sr_null": 0.5,
+        "dsr_probability": 0.0794
+      },
+      "bootstrap_ci95": {
+        "cagr_ci95": [
+          -14.61,
+          14.67
+        ],
+        "sharpe_ci95": [
+          -0.67,
+          0.66
+        ],
+        "mdd_ci95": [
+          -82.08,
+          -31.59
+        ]
+      }
+    },
+    {
+      "name": "V2_WM_SL9_TP15_Tr10_5_7D",
+      "label_zh": "去追價A｜W+M_CLEAN / SL-9% / TP+15% / 移動10%/5% / 7日",
+      "cagr_pct": 0.61,
+      "mdd_pct": -44.98,
+      "calmar": 0.01,
+      "sharpe": 0.06,
+      "psr": 0.5711,
+      "fill4_pct": 99.9,
+      "trades": {
+        "n": 875,
+        "win_pct": 45.8,
+        "pf": 1.06,
+        "exp_pct": 0.17,
+        "avg_win_pct": 7.07,
+        "avg_loss_pct": -5.66
+      },
+      "exit_reasons": {
+        "TIME7": 657,
+        "TP": 64,
+        "SL": 119,
+        "TRAIL": 35
+      },
+      "yearly_ret_pct": {
+        "2017": -1.7,
+        "2018": -25.7,
+        "2019": 21.5,
+        "2020": -8.0,
+        "2021": -13.8,
+        "2022": 8.7,
+        "2023": -3.5,
+        "2024": -2.0,
+        "2025": 25.3,
+        "2026": 17.0
+      },
+      "dsr": {
+        "observed_sharpe": 0.059,
+        "n_trials": 10,
+        "trial_sr_std": 0.318,
+        "expected_max_sr_null": 0.5,
+        "dsr_probability": 0.0918
+      },
+      "bootstrap_ci95": {
+        "cagr_ci95": [
+          -10.24,
+          12.78
+        ],
+        "sharpe_ci95": [
+          -0.5,
+          0.63
+        ],
+        "mdd_ci95": [
+          -72.51,
+          -28.01
+        ]
+      }
+    },
+    {
+      "name": "V3_WM_SL9_NoTP_Tr12_6_10D",
+      "label_zh": "去追價B｜W+M_CLEAN / SL-9% / 無硬頂 / 移動12%/6% / 10日",
+      "cagr_pct": 7.85,
+      "mdd_pct": -49.54,
+      "calmar": 0.16,
+      "sharpe": 0.4,
+      "psr": 0.8877,
+      "fill4_pct": 99.9,
+      "trades": {
+        "n": 645,
+        "win_pct": 46.0,
+        "pf": 1.24,
+        "exp_pct": 0.86,
+        "avg_win_pct": 9.67,
+        "avg_loss_pct": -6.66
+      },
+      "exit_reasons": {
+        "TIME10": 470,
+        "SL": 134,
+        "TRAIL": 41
+      },
+      "yearly_ret_pct": {
+        "2017": 6.9,
+        "2018": -30.9,
+        "2019": 9.6,
+        "2020": -4.3,
+        "2021": -0.2,
+        "2022": -5.6,
+        "2023": 15.8,
+        "2024": 8.6,
+        "2025": 61.7,
+        "2026": 43.7
+      },
+      "dsr": {
+        "observed_sharpe": 0.404,
+        "n_trials": 10,
+        "trial_sr_std": 0.318,
+        "expected_max_sr_null": 0.5,
+        "dsr_probability": 0.3862
+      },
+      "bootstrap_ci95": {
+        "cagr_ci95": [
+          -5.5,
+          24.15
+        ],
+        "sharpe_ci95": [
+          -0.21,
+          1.04
+        ],
+        "mdd_ci95": [
+          -65.35,
+          -24.59
+        ]
+      }
+    },
+    {
+      "name": "V4_W2M2_SL9_TP15_Tr12_6_10D",
+      "label_zh": "v4.0A｜W2+M2風險調整Skip5 / SL-9% / TP+15% / 移動12%/6% / 10日",
+      "cagr_pct": 8.34,
+      "mdd_pct": -37.46,
+      "calmar": 0.22,
+      "sharpe": 0.46,
+      "psr": 0.9144,
+      "fill4_pct": 99.9,
+      "trades": {
+        "n": 647,
+        "win_pct": 48.1,
+        "pf": 1.23,
+        "exp_pct": 0.73,
+        "avg_win_pct": 8.11,
+        "avg_loss_pct": -6.11
+      },
+      "exit_reasons": {
+        "TIME10": 472,
+        "SL": 97,
+        "TP": 71,
+        "TRAIL": 7
+      },
+      "yearly_ret_pct": {
+        "2017": 25.3,
+        "2018": -23.5,
+        "2019": 4.1,
+        "2020": 4.5,
+        "2021": -3.1,
+        "2022": -9.1,
+        "2023": 17.0,
+        "2024": 11.2,
+        "2025": 34.2,
+        "2026": 36.3
+      },
+      "dsr": {
+        "observed_sharpe": 0.455,
+        "n_trials": 10,
+        "trial_sr_std": 0.318,
+        "expected_max_sr_null": 0.5,
+        "dsr_probability": 0.4465
+      },
+      "bootstrap_ci95": {
+        "cagr_ci95": [
+          -2.25,
+          22.22
+        ],
+        "sharpe_ci95": [
+          -0.1,
+          1.07
+        ],
+        "mdd_ci95": [
+          -55.06,
+          -20.63
+        ]
+      }
+    },
+    {
+      "name": "V5_W2M2_SL9_NoTP_Tr12_6_10D",
+      "label_zh": "v4.0B｜W2+M2風險調整Skip5 / SL-9% / 無硬頂 / 移動12%/6% / 10日",
+      "cagr_pct": 9.16,
+      "mdd_pct": -46.44,
+      "calmar": 0.2,
+      "sharpe": 0.48,
+      "psr": 0.9274,
+      "fill4_pct": 99.9,
+      "trades": {
+        "n": 638,
+        "win_pct": 45.9,
+        "pf": 1.24,
+        "exp_pct": 0.79,
+        "avg_win_pct": 8.95,
+        "avg_loss_pct": -6.14
+      },
+      "exit_reasons": {
+        "TIME10": 505,
+        "SL": 107,
+        "TRAIL": 26
+      },
+      "yearly_ret_pct": {
+        "2017": 39.5,
+        "2018": -25.5,
+        "2019": 4.1,
+        "2020": -12.0,
+        "2021": -6.3,
+        "2022": -8.6,
+        "2023": 12.8,
+        "2024": 12.9,
+        "2025": 50.7,
+        "2026": 52.8
+      },
+      "dsr": {
+        "observed_sharpe": 0.484,
+        "n_trials": 10,
+        "trial_sr_std": 0.318,
+        "expected_max_sr_null": 0.5,
+        "dsr_probability": 0.4807
+      },
+      "bootstrap_ci95": {
+        "cagr_ci95": [
+          -2.22,
+          25.07
+        ],
+        "sharpe_ci95": [
+          -0.09,
+          1.16
+        ],
+        "mdd_ci95": [
+          -54.72,
+          -20.5
+        ]
+      }
+    },
+    {
+      "name": "V6_W2M2_SL10_NoTP_Tr12_6_10D",
+      "label_zh": "v4.0C｜W2+M2風險調整Skip5 / SL-10% / 無硬頂 / 移動12%/6% / 10日",
+      "cagr_pct": 9.5,
+      "mdd_pct": -37.28,
+      "calmar": 0.25,
+      "sharpe": 0.5,
+      "psr": 0.9333,
+      "fill4_pct": 99.9,
+      "trades": {
+        "n": 633,
+        "win_pct": 46.9,
+        "pf": 1.27,
+        "exp_pct": 0.89,
+        "avg_win_pct": 8.93,
+        "avg_loss_pct": -6.21
+      },
+      "exit_reasons": {
+        "TIME10": 522,
+        "SL": 84,
+        "TRAIL": 27
+      },
+      "yearly_ret_pct": {
+        "2017": 38.3,
+        "2018": -29.6,
+        "2019": 9.3,
+        "2020": -1.8,
+        "2021": 2.9,
+        "2022": -8.3,
+        "2023": 12.1,
+        "2024": 4.6,
+        "2025": 40.1,
+        "2026": 46.7
+      },
+      "dsr": {
+        "observed_sharpe": 0.498,
+        "n_trials": 10,
+        "trial_sr_std": 0.318,
+        "expected_max_sr_null": 0.5,
+        "dsr_probability": 0.4972
+      },
+      "bootstrap_ci95": {
+        "cagr_ci95": [
+          -1.48,
+          25.41
+        ],
+        "sharpe_ci95": [
+          -0.05,
+          1.17
+        ],
+        "mdd_ci95": [
+          -57.22,
+          -21.36
+        ]
+      }
+    },
+    {
+      "name": "V7_W2M2_SL9_BearExit_Tr12_6_10D",
+      "label_zh": "v4.0D｜W2+M2 + 0050破季線清倉 / SL-9% / 移動12%/6% / 10日",
+      "cagr_pct": 9.05,
+      "mdd_pct": -36.91,
+      "calmar": 0.25,
+      "sharpe": 0.49,
+      "psr": 0.9281,
+      "fill4_pct": 99.9,
+      "trades": {
+        "n": 643,
+        "win_pct": 45.3,
+        "pf": 1.26,
+        "exp_pct": 0.83,
+        "avg_win_pct": 8.78,
+        "avg_loss_pct": -5.75
+      },
+      "exit_reasons": {
+        "TIME10": 455,
+        "SL": 96,
+        "TRAIL": 25,
+        "BEAR_EXIT": 67
+      },
+      "yearly_ret_pct": {
+        "2017": 27.1,
+        "2018": -21.1,
+        "2019": 1.7,
+        "2020": -4.7,
+        "2021": -1.2,
+        "2022": -5.4,
+        "2023": 0.4,
+        "2024": 11.7,
+        "2025": 48.2,
+        "2026": 56.8
+      },
+      "dsr": {
+        "observed_sharpe": 0.486,
+        "n_trials": 10,
+        "trial_sr_std": 0.318,
+        "expected_max_sr_null": 0.5,
+        "dsr_probability": 0.4833
+      },
+      "bootstrap_ci95": {
+        "cagr_ci95": [
+          -1.75,
+          23.29
+        ],
+        "sharpe_ci95": [
+          -0.07,
+          1.11
+        ],
+        "mdd_ci95": [
+          -52.86,
+          -19.21
+        ]
+      }
+    },
+    {
+      "name": "V8_W2M2_SL10_BearExit_Tr12_6_10D",
+      "label_zh": "v4.0E｜W2+M2 + 0050破季線清倉 / SL-10% / 移動12%/6% / 10日",
+      "cagr_pct": 9.55,
+      "mdd_pct": -32.45,
+      "calmar": 0.29,
+      "sharpe": 0.51,
+      "psr": 0.9374,
+      "fill4_pct": 99.9,
+      "trades": {
+        "n": 637,
+        "win_pct": 46.5,
+        "pf": 1.3,
+        "exp_pct": 0.94,
+        "avg_win_pct": 8.73,
+        "avg_loss_pct": -5.83
+      },
+      "exit_reasons": {
+        "TIME10": 467,
+        "SL": 71,
+        "TRAIL": 26,
+        "BEAR_EXIT": 73
+      },
+      "yearly_ret_pct": {
+        "2017": 26.0,
+        "2018": -24.5,
+        "2019": 6.7,
+        "2020": 4.7,
+        "2021": 9.8,
+        "2022": -4.8,
+        "2023": -1.4,
+        "2024": 3.8,
+        "2025": 37.9,
+        "2026": 52.5
+      },
+      "dsr": {
+        "observed_sharpe": 0.509,
+        "n_trials": 10,
+        "trial_sr_std": 0.318,
+        "expected_max_sr_null": 0.5,
+        "dsr_probability": 0.5108
+      },
+      "bootstrap_ci95": {
+        "cagr_ci95": [
+          -1.76,
+          24.74
+        ],
+        "sharpe_ci95": [
+          -0.08,
+          1.14
+        ],
+        "mdd_ci95": [
+          -52.15,
+          -20.43
+        ]
+      }
+    },
+    {
+      "name": "V9_W2M2_SL9_BearExit_Tr10_5_7D",
+      "label_zh": "v4.0F｜W2+M2 + 0050破季線清倉 / SL-9% / 移動10%/5% / 7日",
+      "cagr_pct": 3.73,
+      "mdd_pct": -39.16,
+      "calmar": 0.1,
+      "sharpe": 0.22,
+      "psr": 0.7431,
+      "fill4_pct": 99.9,
+      "trades": {
+        "n": 836,
+        "win_pct": 44.0,
+        "pf": 1.1,
+        "exp_pct": 0.27,
+        "avg_win_pct": 6.72,
+        "avg_loss_pct": -4.81
+      },
+      "exit_reasons": {
+        "TIME7": 656,
+        "SL": 84,
+        "TRAIL": 26,
+        "BEAR_EXIT": 70
+      },
+      "yearly_ret_pct": {
+        "2017": -8.5,
+        "2018": -15.8,
+        "2019": 4.8,
+        "2020": -4.3,
+        "2021": -12.3,
+        "2022": 1.5,
+        "2023": 9.5,
+        "2024": -0.6,
+        "2025": 47.5,
+        "2026": 26.3
+      },
+      "dsr": {
+        "observed_sharpe": 0.216,
+        "n_trials": 10,
+        "trial_sr_std": 0.318,
+        "expected_max_sr_null": 0.5,
+        "dsr_probability": 0.196
+      },
+      "bootstrap_ci95": {
+        "cagr_ci95": [
+          -7.78,
+          16.12
+        ],
+        "sharpe_ci95": [
+          -0.45,
+          0.83
+        ],
+        "mdd_ci95": [
+          -64.73,
+          -22.97
+        ]
+      }
+    }
+  ],
+  "cpcv_pbo": {
+    "n_blocks": 6,
+    "embargo_bars": 10,
+    "n_splits": 20,
+    "pbo": 0.85,
+    "pbo_pct": 85.0,
+    "median_logit": -0.182,
+    "mean_selected_is_sharpe": 0.609,
+    "mean_selected_oos_sharpe": 0.192,
+    "oos_neg_sharpe_pct": 50.0,
+    "winner_counts": {
+      "V1_Oldv31_BCKM_SL7_NoTP": 1,
+      "V2_WM_SL9_TP15_Tr10_5_7D": 1,
+      "V3_WM_SL9_NoTP_Tr12_6_10D": 5,
+      "V4_W2M2_SL9_TP15_Tr12_6_10D": 2,
+      "V5_W2M2_SL9_NoTP_Tr12_6_10D": 3,
+      "V6_W2M2_SL10_NoTP_Tr12_6_10D": 2,
+      "V8_W2M2_SL10_BearExit_Tr12_6_10D": 6
+    }
+  },
+  "walk_forward_oos": {
+    "cagr_pct": 5.73,
+    "mdd_pct": -29.51,
+    "sharpe": 0.31,
+    "folds": [
+      {
+        "fold": 1,
+        "test": "2020-01-17~2021-06-11",
+        "selected": "V5_W2M2_SL9_NoTP_Tr12_6_10D",
+        "is_sh": 0.2,
+        "oos_sh": -0.82,
+        "oos_ret_pct": -23.4
+      },
+      {
+        "fold": 2,
+        "test": "2021-06-15~2022-10-24",
+        "selected": "V8_W2M2_SL10_BearExit_Tr12_6_10D",
+        "is_sh": 0.18,
+        "oos_sh": 0.25,
+        "oos_ret_pct": 5.8
+      },
+      {
+        "fold": 3,
+        "test": "2022-10-25~2024-03-20",
+        "selected": "V8_W2M2_SL10_BearExit_Tr12_6_10D",
+        "is_sh": 0.18,
+        "oos_sh": -0.32,
+        "oos_ret_pct": -7.2
+      },
+      {
+        "fold": 4,
+        "test": "2024-03-21~2025-08-07",
+        "selected": "V4_W2M2_SL9_TP15_Tr12_6_10D",
+        "is_sh": 0.11,
+        "oos_sh": 0.76,
+        "oos_ret_pct": 19.6
+      },
+      {
+        "fold": 5,
+        "test": "2025-08-08~2026-12-31",
+        "selected": "V4_W2M2_SL9_TP15_Tr12_6_10D",
+        "is_sh": 0.16,
+        "oos_sh": 1.76,
+        "oos_ret_pct": 61.6
+      }
+    ]
+  }
+}
