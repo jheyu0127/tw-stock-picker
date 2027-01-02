@@ -1,5 +1,7 @@
-requests>=2.31.0,<3.0.0
-pandas>=2.1.0,<3.0.0
-numpy>=1.26.0,<3.0.0
-yfinance>=0.2.50,<2.0.0
-matplotlib>=3.8.0,<4.0.0
+# 精準鎖定執行期相依套件版本（相容 Python 3.11 / 3.12 與 torch==2.5.1）
+# 避免 yfinance / pandas / numpy 重大改版導致排程突發中斷
+requests==2.34.2
+pandas==2.3.3
+numpy==2.2.6
+yfinance==1.9.0
+matplotlib==3.10.8

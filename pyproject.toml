@@ -1,0 +1,49 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 140
+exclude = [
+    ".git",
+    ".venv",
+    "__pycache__",
+    "backtest_cache",
+    "desktop",
+    "mobile",
+    "kronos_model",
+    "research",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "I"]
+ignore = [
+    "E501",  # 中文報表模板與說明字串較長，避免強制拆行降低可讀性
+    "E402",  # matplotlib.use("Agg") 需於 pyplot import 之前執行
+]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "core",
+    "free_tw_all_picker",
+    "short_term_scanner",
+    "short_term_exit_monitor",
+    "etf_tracker",
+    "track_performance",
+    "tw_calendar",
+    "build_webapp_data",
+    "ai_stock_agent",
+    "send_report_email",
+    "kronos_scorer",
+    "live_vs_backtest_report",
+]
+
+[tool.mypy]
+python_version = "3.11"
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = true
+no_implicit_optional = true
+ignore_missing_imports = true
+exclude = "(^research/|^kronos_model/|^mobile/|^desktop/)"
+
+[[tool.mypy.overrides]]
+module = "kronos_model.*"
+ignore_errors = true

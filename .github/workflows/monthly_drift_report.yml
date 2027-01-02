@@ -1,0 +1,65 @@
+name: Monthly Live vs Backtest Drift Report
+
+on:
+  schedule:
+    # UTC 每月 1 日 12:00 ＝ 台灣時間（UTC+8）每月 1 日晚上 20:00
+    - cron: '0 12 1 * *'
+  workflow_dispatch:
+
+concurrency:
+  group: repo-writer
+  cancel-in-progress: false
+
+jobs:
+  monthly-drift-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: 下載程式碼
+        uses: actions/checkout@v4
+
+      - name: 取得台北當月月份
+        id: tw_month
+        run: echo "month=$(TZ='Asia/Taipei' date +'%Y-%m')" >> "$GITHUB_OUTPUT"
+
+      - name: 設定 Python 環境（含 pip 快取）
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 安裝所需套件
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 產出月度實盤 vs 回測預期偏差報告並驗證 2027+ 參數鎖定
+        id: drift
+        run: |
+          python live_vs_backtest_report.py --month "${{ steps.tw_month.outputs.month }}"
+          STATUS=$(python -c "import json; d=json.load(open('reports/live_vs_backtest_${{ steps.tw_month.outputs.month }}.json', encoding='utf-8')); print(d.get('overall_status', 'UNKNOWN'))")
+          echo "overall_status=$STATUS" >> "$GITHUB_OUTPUT"
+
+      - name: 歸檔月報至 reports/ 並推送回 Repo
+        run: |
+          bash .github/scripts/commit_push.sh "chore(reports): monthly live vs backtest drift report (${{ steps.tw_month.outputs.month }})" \
+            "reports/live_vs_backtest_${{ steps.tw_month.outputs.month }}.json" \
+            "reports/live_vs_backtest_${{ steps.tw_month.outputs.month }}.md"
+
+      - name: 寄送月度實盤 vs 回測偏差報告 Email
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "【${{ steps.tw_month.outputs.month }}台股實盤 vs 回測偏差月報｜${{ steps.drift.outputs.overall_status }}】"
+          to: ${{ secrets.MAIL_TO }}
+          from: "GitHub Quant Auditor <${{ secrets.MAIL_USERNAME }}>"
+          html_body: file://reports/live_vs_backtest_latest.html
+          attachments: "reports/live_vs_backtest_${{ steps.tw_month.outputs.month }}.md"

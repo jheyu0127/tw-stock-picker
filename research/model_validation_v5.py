@@ -11,6 +11,13 @@
 """
 from __future__ import annotations
 
+import sys
+from pathlib import Path as _BootstrapPath
+
+for _p in (str(_BootstrapPath(__file__).resolve().parent.parent), str(_BootstrapPath(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import datetime
 import json
 import time
@@ -36,7 +43,7 @@ from core.validation import (
     sanitize_corporate_action_splits,
 )
 
-OUT_REPORT = BASE_DIR / "model_validation_v5_report.json"
+OUT_REPORT = BASE_DIR / "reports" / "model_validation_v5_report.json"
 
 INITIAL_CAPITAL = 100000.0
 TARGET_SLOTS = 4

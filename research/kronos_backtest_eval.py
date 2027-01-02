@@ -17,6 +17,13 @@ r"""Kronos 金融 K 線基礎模型 — 台股 1～7 天短線無前視偏誤實
   C:\Users\User\OneDrive\桌面\Kronos-master\.venv\Scripts\python.exe kronos_backtest_eval.py
 """
 
+import sys
+from pathlib import Path as _BootstrapPath
+
+for _p in (str(_BootstrapPath(__file__).resolve().parent.parent), str(_BootstrapPath(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import argparse
 import json
 import sys
@@ -31,7 +38,7 @@ from kronos_model import Kronos, KronosPredictor, KronosTokenizer  # noqa: E402
 
 import short_term_backtest as stb  # noqa: E402
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = BASE_DIR / "backtest_cache"
 
 MODEL_ZOO = {

@@ -11,6 +11,13 @@ v5.0 去過度擬合核心升級（修復舊版回測 5 大失真）：
   .\.venv\Scripts\python.exe -u robustness_audit.py
 """
 
+import sys
+from pathlib import Path as _BootstrapPath
+
+for _p in (str(_BootstrapPath(__file__).resolve().parent.parent), str(_BootstrapPath(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import datetime
 import json
 import time
@@ -25,7 +32,7 @@ import pandas as pd
 import free_tw_all_picker as picker
 from core.validation import sanitize_corporate_action_splits
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = BASE_DIR / "backtest_cache"
 
 INITIAL_CAPITAL = 100000.0

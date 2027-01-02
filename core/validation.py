@@ -218,7 +218,6 @@ def compute_cpcv_pbo(
 
     for is_blocks in combos:
         is_set = set(is_blocks)
-        oos_blocks = [b for b in range(n_blocks) if b not in is_set]
 
         # 建立訓練與測試遮罩，在每個相鄰不同切分邊界施加 embargo_bars 淨化帶
         is_mask = np.zeros(n_rows, dtype=bool)
@@ -331,7 +330,7 @@ def sanitize_corporate_action_splits(
     o = out["Open"].to_numpy(dtype=float)
     has_hl = "High" in out and "Low" in out
     h = out["High"].to_numpy(dtype=float) if has_hl else None
-    l = out["Low"].to_numpy(dtype=float) if has_hl else None
+    low_arr = out["Low"].to_numpy(dtype=float) if has_hl else None
     v = out["Volume"].to_numpy(dtype=float)
     cols = list(out["Close"].columns)
     dates = out["Close"].index
@@ -359,9 +358,9 @@ def sanitize_corporate_action_splits(
             if ratio is not None and 0.02 <= ratio <= 25.0:
                 c[:t, j] *= ratio
                 o[:t, j] *= ratio
-                if has_hl and h is not None and l is not None:
+                if has_hl and h is not None and low_arr is not None:
                     h[:t, j] *= ratio
-                    l[:t, j] *= ratio
+                    low_arr[:t, j] *= ratio
                 fixed_events.append({
                     "ticker": cols[j],
                     "date": dates[t].strftime("%Y-%m-%d"),
@@ -370,9 +369,9 @@ def sanitize_corporate_action_splits(
 
     out["Close"] = pd.DataFrame(c, index=dates, columns=cols)
     out["Open"] = pd.DataFrame(o, index=dates, columns=cols)
-    if has_hl and h is not None and l is not None:
+    if has_hl and h is not None and low_arr is not None:
         out["High"] = pd.DataFrame(h, index=dates, columns=cols)
-        out["Low"] = pd.DataFrame(l, index=dates, columns=cols)
+        out["Low"] = pd.DataFrame(low_arr, index=dates, columns=cols)
     return out, fixed_events
 
 

@@ -1,4 +1,4 @@
-name: CI Unit Tests & Calendar Check
+name: CI Unit Tests, Lint, Type Check & Calendar Check
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
+  quality-and-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -20,19 +20,30 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
-      - name: Install dependencies
+      - name: Install pinned dependencies (including ruff & mypy)
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
+
+      - name: Lint check (ruff)
+        run: ruff check core tests free_tw_all_picker.py short_term_scanner.py short_term_exit_monitor.py etf_tracker.py track_performance.py tw_calendar.py build_webapp_data.py ai_stock_agent.py send_report_email.py kronos_scorer.py live_vs_backtest_report.py
+
+      - name: Static type check (mypy)
+        run: mypy core free_tw_all_picker.py short_term_scanner.py short_term_exit_monitor.py etf_tracker.py tw_calendar.py live_vs_backtest_report.py
 
       - name: Verify TWSE Trading Calendar (2026-2027)
         env:
           TW_CALENDAR_STRICT: "1"
         run: python tw_calendar.py --check
 
-      - name: Run Unit Test Suite
+      - name: Verify 2027+ OOS Frozen Strategy Parameter Fingerprints
+        run: python -c "from core.oos_protocol import audit_live_strategy_freeze; r = audit_live_strategy_freeze(); assert r['all_frozen_intact'], r; print('OK:', r['long_term']['live_fingerprint'], r['short_term']['live_fingerprint'])"
+
+      - name: Run Unit & Snapshot Test Suite
         env:
           TW_CALENDAR_OFFLINE: "1"
         run: python -m unittest discover -s tests -v

@@ -13,6 +13,13 @@ r"""Kronos-mini 金融 K 線基礎模型 — 月頻雙引擎（v4.3 TrendR2）4 
   .\.venv\Scripts\python.exe -u kronos_monthly_eval.py
 """
 
+import sys
+from pathlib import Path as _BootstrapPath
+
+for _p in (str(_BootstrapPath(__file__).resolve().parent.parent), str(_BootstrapPath(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import argparse
 import json
 import os
@@ -28,7 +35,7 @@ import backtest_lab as blab
 import short_term_backtest as stb
 from kronos_model import Kronos, KronosPredictor, KronosTokenizer
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = BASE_DIR / "backtest_cache"
 
 TOKENIZER_ID = "NeoQuasar/Kronos-Tokenizer-2k"

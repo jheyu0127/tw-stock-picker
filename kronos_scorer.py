@@ -76,6 +76,7 @@ def score_short_term_candidates(
 
     try:
         import torch
+
         from kronos_model import Kronos, KronosPredictor, KronosTokenizer
     except Exception as e:
         print(f"提示：未啟用 Kronos-mini（缺少相依套件或載入失敗：{e}），自動降級為純規則模式。")
@@ -105,9 +106,9 @@ def score_short_term_candidates(
         c = sub["Close"].astype(float).values
         o = sub["Open"].fillna(sub["Close"]).astype(float).values
         h = sub["High"].fillna(sub["Close"]).astype(float).values
-        l = sub["Low"].fillna(sub["Close"]).astype(float).values
+        low = sub["Low"].fillna(sub["Close"]).astype(float).values
         v = sub["Volume"].fillna(0.0).astype(float).values
-        if not (np.all(np.isfinite(c)) and np.all(c > 0) and np.all(np.isfinite(o)) and np.all(np.isfinite(h)) and np.all(np.isfinite(l))):
+        if not (np.all(np.isfinite(c)) and np.all(c > 0) and np.all(np.isfinite(o)) and np.all(np.isfinite(h)) and np.all(np.isfinite(low))):
             continue
         v = np.where(np.isfinite(v) & (v >= 0), v, 0.0)
         amt = c * v
@@ -116,7 +117,7 @@ def score_short_term_candidates(
             {
                 "open": o,
                 "high": h,
-                "low": l,
+                "low": low,
                 "close": c,
                 "volume": v,
                 "amount": amt,
@@ -160,7 +161,7 @@ def score_short_term_candidates(
         )
 
         out: dict[str, dict] = {}
-        for code, last_c, p_df in zip(kept_codes, last_closes, pred_dfs):
+        for code, last_c, p_df in zip(kept_codes, last_closes, pred_dfs, strict=False):
             end_c = float(p_df["close"].iloc[-1])
             max_h = float(p_df["high"].max())
             pred_ret = (end_c / last_c - 1.0) * 100.0
@@ -204,6 +205,15 @@ def score_short_term_candidates(
         status_note = f"Kronos-mini ({device.upper()}, {len(out)}檔 / {elapsed:.1f}s)"
         print(f"Kronos-mini 7 日 AI 推論完成：{status_note}")
         return out, status_note
-    except Exception as e:
-        print(f"警告：Kronos-mini 推論失敗（{e}），自動降級為純規則模式。")
+    except Exception as exc:  # noqa: BLE001
+        from core.health import record_data_issue
+        from core.logging_utils import get_logger
+
+        get_logger("kronos_scorer").warning("Kronos-mini 推論失敗，降級純規則模式：%s", exc)
+        record_data_issue(
+            "Kronos-mini AI 推論",
+            f"推論執行失敗（已降級純規則模式）：{exc}",
+            severity="warning",
+            impact="報表 AI 7日預測與共振加權欄位顯示 —",
+        )
         return {}, "推論失敗（已優雅降級）"

@@ -12,6 +12,13 @@
   .\.venv\Scripts\python.exe -u walkforward_10y_3factor_eval.py
 """
 
+import sys
+from pathlib import Path as _BootstrapPath
+
+for _p in (str(_BootstrapPath(__file__).resolve().parent.parent), str(_BootstrapPath(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import datetime
 import json
 import os
@@ -27,7 +34,7 @@ import requests
 import free_tw_all_picker as picker
 import robustness_audit as ra
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = BASE_DIR / "backtest_cache"
 REV_CACHE_FILE = CACHE_DIR / "finmind_month_rev_10y.pkl"
 CHIP_CACHE_4Y = CACHE_DIR / "finmind_chips_4y_n120.pkl"

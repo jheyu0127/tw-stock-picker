@@ -8,6 +8,13 @@
 """
 from __future__ import annotations
 
+import sys
+from pathlib import Path as _BootstrapPath
+
+for _p in (str(_BootstrapPath(__file__).resolve().parent.parent), str(_BootstrapPath(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import datetime
 import json
 import time
@@ -28,7 +35,7 @@ from core.validation import (
     probabilistic_sharpe_ratio,
 )
 
-OUT_JSON = BASE_DIR / "model_upgrade_eval_v5_report.json"
+OUT_JSON = BASE_DIR / "reports" / "model_upgrade_eval_v5_report.json"
 
 
 def precompute_v4_features(panels: dict[str, pd.DataFrame], pit_top_k: int = 150) -> dict:

@@ -39,39 +39,43 @@ def now_tw() -> datetime.datetime:
     return datetime.datetime.now(TW_TZ)
 
 
-def get_tw_tick_size(price: float) -> float:
-    """回傳台灣證券交易所標準升降單位（Tick Size）。"""
-    if price < 10:
+def get_tw_tick_size(price: float, is_etf: bool = False) -> float:
+    """回傳台灣證券交易所標準升降單位（Tick Size；支援 ETF 專屬檔位）。"""
+    if is_etf:
+        return 0.01 if price < 50.0 else 0.05
+    if price < 10.0:
         return 0.01
-    if price < 50:
+    if price < 50.0:
         return 0.05
-    if price < 100:
+    if price < 100.0:
         return 0.1
-    if price < 500:
+    if price < 500.0:
         return 0.5
-    if price < 1000:
+    if price < 1000.0:
         return 1.0
     return 5.0
 
 
-def round_tw_tick(price: float) -> float:
+def round_tw_tick(price: float, is_etf: bool = False) -> float:
     """將價格四捨五入至最接近之台股合法跳動檔位。"""
+    if price != price or price <= 0.0:  # NaN or non-positive
+        return 0.0
     if price <= 0.01:
         return 0.01
-    tick = get_tw_tick_size(price)
+    tick = get_tw_tick_size(price, is_etf=is_etf)
     rounded = round(price / tick) * tick
     decimals = 2 if tick < 0.1 else (1 if tick < 1.0 else 0)
     return round(float(rounded), decimals)
 
 
-def format_tw_price(price: float) -> str:
+def format_tw_price(price: float, is_etf: bool = False) -> str:
     """依台股升降單位格式化股價字串。"""
-    tick = get_tw_tick_size(price)
-    if tick < 0.1:
-        return f"{price:.2f}"
-    if tick < 1.0:
-        return f"{price:.1f}"
-    return f"{price:.0f}"
+    p = round_tw_tick(price, is_etf=is_etf)
+    if not is_etf and p >= 500.0:
+        return f"{int(round(p))}"
+    if not is_etf and p >= 50.0:
+        return f"{p:.1f}"
+    return f"{p:.2f}"
 
 
 def roc_to_iso(raw: str) -> str:

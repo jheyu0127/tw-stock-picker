@@ -1,20 +1,21 @@
-"""台股 1～7 天零股短線 — 盤後出場警報雷達 ＋ 歷史短線訊號真實對帳（short_term_exit_monitor.py）。
+r"""台股 1～10 天零股短線 — 盤後出場警報雷達 ＋ 歷史短線訊號真實對帳（short_term_exit_monitor.py｜v4.0）。
 
 功能一：真實短線持股盤後監控（讀取 short_term_holdings.csv）
-  - 每個交易日收盤後（14:35）自動以 TWSE／TPEx 官方最新收盤價（＋ FinMind 備援）檢查每一筆持股：
-      1. 🛑 破收盤硬停損（預設買進均價 -7% 或自訂收盤硬停損價）→ 建議明早開盤果斷出場
-      2. 🎯 達目標停利點（預設買進均價 +8% 或自訂停利點）→ 建議獲利了結或分批鎖利
-      3. ⏰ 滿 7 個台灣真實交易日（自動排除國定休市日）→ 依時間停損紀律結清換資金
-      4. ✅ 續抱觀察（顯示即時未實現損益與剩餘交易日）
-  - 匯出 short_term_exit_report.html 與 short_term_exit_summary.json（has_urgent_alerts 控制靜音發信）。
+  - 每個交易日收盤後（14:30）自動以 TWSE／TPEx 官方最新收盤價（＋ Yahoo / FinMind 備援）檢查每一筆持股：
+      1. 🛑 破收盤硬停損（預設買進均價 -10% 或自訂收盤硬停損價）→ 建議明早開盤果斷出場
+      2. 🐻 大盤 0050 跌破季線 -1.5% 緩衝帶 → 觸發全面防禦出場
+      3. 🛡️ 移動停利鎖利（曾漲逾 +12%，自進場後收盤高點回撤 ≥ 6%）→ 隔日開盤鎖利
+      4. ⏰ 滿 10 個台灣真實交易日（自動排除國定休市日；仍在 Top 10 續榜則免摩擦展期）
+      5. 🎯 達參考停利 +16%（不強制截斷右尾，提示啟動移動停利或分批減碼）
+  - 匯出 short_term_exit_report.html 與 short_term_exit_summary.json（含資料缺漏警示）。
 
 功能二：history_short/ 歷史短線訊號真實勝率對帳
-  - 自動掃描 history_short/short_picks_YYYY-MM-DD.csv，追蹤過去發出的短線訊號在 T+1 開盤進場、
-    收盤 -7% 停損、滿 7 交易日出場（含 5.5 折手續費＋0.3% 稅）之真實勝率與累計損益。
+  - 自動掃描 history_short/short_picks_YYYY-MM-DD.csv，追蹤過去發出的短線訊號（去重疊＋T+1 開盤＋滑價）。
 
 使用方式：
   .\.venv\Scripts\python.exe short_term_exit_monitor.py
 """
+from __future__ import annotations
 
 import datetime
 import glob
@@ -22,16 +23,34 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
-import free_tw_all_picker as picker
 import tw_calendar as twcal
+from core.config import BASE_DIR, load_dotenv_file, now_tw, round_tw_tick
 from core.config import roc_to_iso as _roc_to_iso
+from core.data import (
+    fetch_finmind_dataset,
+    fetch_json,
+    fetch_ohlcv_batch,
+    fetch_ohlcv_retry,
+    fetch_twse_latest_daily_quotes,
+    sync_0050_with_finmind,
+)
+from core.health import (
+    DataIssue,
+    get_health_tracker,
+    record_data_issue,
+    render_health_banner_html,
+    reset_health_tracker,
+)
+from core.logging_utils import get_logger
 from core.validation import purge_overlapping_signals
 
-BASE_DIR = Path(__file__).resolve().parent
+logger = get_logger("short_term_exit_monitor")
+
 HOLDINGS_FILE = BASE_DIR / "short_term_holdings.csv"
 HISTORY_SHORT_DIR = BASE_DIR / "history_short"
 
@@ -49,28 +68,38 @@ STOCK_TAX = 0.003
 
 
 def fetch_latest_official_closes() -> dict[str, tuple[float, str, str]]:
-    """一次取得上市（TWSE MI_INDEX 即時優先）與上櫃（TPEx）官方收盤價對照表 {code: (close, market, date_str)}"""
+    """一次取得上市（TWSE MI_INDEX 即時優先）與上櫃（TPEx）官方收盤價對照表 {code: (close, market, date_str)}。"""
     prices: dict[str, tuple[float, str, str]] = {}
     try:
-        twse_df, twse_dt, _ = picker.fetch_twse_latest_daily_quotes()
+        twse_df, twse_dt, _ = fetch_twse_latest_daily_quotes()
         for _, r in twse_df.iterrows():
             code = str(r.get("Code", "")).strip()
             px = float(r.get("Close", 0.0))
             if code and np.isfinite(px) and px > 0:
                 prices[code] = (px, "上市", twse_dt)
-    except Exception as e:
-        print(f"警告：TWSE 最新收盤價取得失敗 -> {e}")
+    except Exception as exc:  # noqa: BLE001
+        record_data_issue(
+            "TWSE 官方收盤價",
+            f"上市最新收盤價取得失敗：{exc}",
+            severity="error",
+            impact="上市持股將嘗試降級以 Yahoo／FinMind 補齊",
+        )
 
     try:
-        rows_o = picker.fetch_json("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", retries=2, delay=2)
+        rows_o = fetch_json("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", retries=2, delay=1.5)
         for r in rows_o:
             code = str(r.get("SecuritiesCompanyCode") or r.get("Code") or "").strip()
             px = pd.to_numeric(str(r.get("Close") or r.get("ClosingPrice") or "").replace(",", ""), errors="coerce")
             dt_s = _roc_to_iso(r.get("Date", ""))
             if code and pd.notna(px) and float(px) > 0:
                 prices[code] = (float(px), "上櫃", dt_s)
-    except Exception as e:
-        print(f"警告：TPEx 最新收盤價取得失敗 -> {e}")
+    except Exception as exc:  # noqa: BLE001
+        record_data_issue(
+            "TPEx 官方收盤價",
+            f"上櫃最新收盤價取得失敗：{exc}",
+            severity="warning",
+            impact="上櫃持股將嘗試降級以 Yahoo／FinMind 補齊",
+        )
 
     return prices
 
@@ -79,11 +108,7 @@ def fetch_holdings_ohlcv_stats(
     holdings_df: pd.DataFrame,
     official_prices: dict[str, tuple[float, str, str]],
 ) -> tuple[dict[str, float], dict[str, tuple[float, str]]]:
-    """一次抓取持股近 1 個月還原 OHLCV：回傳 (進場後最高價對照表, 最新收盤與日期對照表)。
-
-    由於 TWSE OpenAPI STOCK_DAY_ALL 常於盤後數小時（傍晚）才換日，
-    14:35 盤後檢核必須比對 Yahoo v8 與 FinMind 日期，一律採用「日期最新」的真實收盤價！
-    """
+    """一次抓取持股近 1 個月還原 OHLCV：回傳 (進場後收盤高點對照表, 最新收盤與日期對照表)。"""
     tickers_needed: dict[str, str] = {}
     for _, r in holdings_df.iterrows():
         code = str(r.get("代號", "")).strip()
@@ -91,21 +116,21 @@ def fetch_holdings_ohlcv_stats(
             continue
         mkt = str(r.get("市場", "")).strip()
         if (not mkt or mkt.lower() == "nan") and code in official_prices:
-            mkt = official_prices[code][1]
+            mkt = str(official_prices[code][1])
         tk = f"{code}.TWO" if mkt == "上櫃" else f"{code}.TW"
         tickers_needed[code] = tk
 
     if not tickers_needed:
         return {}, {}
 
-    ohlcv_map = picker.fetch_ohlcv_batch(sorted(set(tickers_needed.values())), period="1mo", max_workers=4)
+    ohlcv_map = fetch_ohlcv_batch(sorted(set(tickers_needed.values())), period="1mo", max_workers=4)
     peaks: dict[str, float] = {}
     latest_map: dict[str, tuple[float, str]] = {}
     for _, r in holdings_df.iterrows():
         code = str(r.get("代號", "")).strip()
         entry_str = str(r.get("進場日", "")).strip()
-        tk = tickers_needed.get(code)
-        df_px = ohlcv_map.get(tk) if tk else None
+        tk_opt = tickers_needed.get(code)
+        df_px = ohlcv_map.get(tk_opt) if tk_opt else None
         if df_px is None or df_px.empty:
             continue
         last_dt = df_px.index[-1].strftime("%Y-%m-%d")
@@ -116,11 +141,11 @@ def fetch_holdings_ohlcv_stats(
             entry_ts = pd.to_datetime(entry_str)
             sub = df_px[df_px.index >= entry_ts]
             if not sub.empty:
-                # 對齊 v4.0 回測：採用進場後「收盤價」高點計算移動停利，避免盤中上影線誤觸
                 hi = float(sub["Close"].max())
                 if np.isfinite(hi) and hi > 0:
                     peaks[code] = hi
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("解析持股 %s 進場日（%s）計算高點失敗：%s", code, entry_str, exc)
             continue
     return peaks, latest_map
 
@@ -128,17 +153,28 @@ def fetch_holdings_ohlcv_stats(
 def check_0050_bear_guard() -> tuple[bool, str]:
     """檢查 0050 是否跌破季線 -1.5% 緩衝帶（v4.0 大盤防禦出場保護）。"""
     try:
-        df0 = picker.fetch_ohlcv_retry("0050.TW", period="6mo")
+        df0 = fetch_ohlcv_retry("0050.TW", period="6mo")
         if df0 is None or len(df0) < 60:
+            record_data_issue(
+                "0050 大盤防禦檢核",
+                "0050 日 K 筆數不足 60 筆，無法判定季線防禦出場",
+                severity="warning",
+                impact="本次盤後監控未啟用 0050 破季線防禦出場",
+            )
             return False, ""
-        df0, _ = picker.sync_0050_with_finmind(df0)
+        df0, _ = sync_0050_with_finmind(df0)
         c0 = df0["Close"]
         p0 = float(c0.iloc[-1])
         ma60 = float(c0.tail(60).mean())
         if np.isfinite(p0) and np.isfinite(ma60) and p0 < ma60 * BEAR_0050_MA60_BUF:
             return True, f"0050 收盤 {p0:.2f} 跌破季線 {ma60:.2f}（-1.5% 緩衝 {ma60 * BEAR_0050_MA60_BUF:.2f}）"
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        record_data_issue(
+            "0050 大盤防禦檢核",
+            f"無法檢查 0050 破季線防禦條件：{exc}",
+            severity="warning",
+            impact="本次盤後監控未啟用 0050 破季線防禦出場",
+        )
     return False, ""
 
 
@@ -152,8 +188,8 @@ def load_latest_radar_top4() -> tuple[set[str], bool]:
             roll_codes = {str(c).strip() for c in data.get("rollover_top10_codes", []) if str(c).strip()}
             sig_codes = {str(item.get("代號", "")).strip() for item in data.get("signals", []) if str(item.get("代號", "")).strip()}
             return (roll_codes | sig_codes), gate_open
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("讀取 %s 續榜清單失敗，改嘗試 history_short/：%s", sum_path.name, exc)
 
     if HISTORY_SHORT_DIR.exists():
         hist_files = sorted(glob.glob(str(HISTORY_SHORT_DIR / "short_picks_*.csv")))
@@ -162,30 +198,35 @@ def load_latest_radar_top4() -> tuple[set[str], bool]:
                 df_h = pd.read_csv(hist_files[-1], dtype={"代號": str})
                 if not df_h.empty and "代號" in df_h.columns:
                     codes = {str(x).strip() for x in df_h["代號"].dropna() if str(x).strip()}
-                    # 若倉位層級含「觀察」或所有建議零股股數皆為 0，判定為空頭觀察模式（非多頭開放）
                     tier_col = df_h["倉位層級"].astype(str) if "倉位層級" in df_h.columns else pd.Series(dtype=str)
                     sh_col = pd.to_numeric(df_h["建議零股股數"], errors="coerce").fillna(0) if "建議零股股數" in df_h.columns else pd.Series(dtype=float)
                     is_watch = (not tier_col.empty and tier_col.str.contains("觀察", na=False).all()) or (not sh_col.empty and (sh_col <= 0).all())
                     return codes, (not is_watch)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("讀取歷史短線名單 %s 失敗：%s", hist_files[-1], exc)
     return set(), False
 
 
 def monitor_active_holdings(
     holdings_path: Path,
-    official_prices: dict[str, tuple],
+    official_prices: dict[str, tuple[Any, ...]],
     today_tw: datetime.date,
     peak_highs_override: dict[str, float] | None = None,
-) -> tuple[list[dict], bool]:
-    """檢查 short_term_holdings.csv 內每一檔真實持股是否觸及停損、停利、獲利保本或 7 日續榜展期／時間停損"""
+    bear_guard_override: tuple[bool, str] | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """檢查 short_term_holdings.csv 內每一檔真實持股是否觸及停損、移動停利、大盤防禦或 10 日續榜展期／時間停損。"""
     if not holdings_path.exists():
         return [], False
 
     try:
         df = pd.read_csv(holdings_path, dtype={"代號": str})
-    except Exception as e:
-        print(f"警告：讀取 {holdings_path.name} 失敗 -> {e}")
+    except Exception as exc:  # noqa: BLE001
+        record_data_issue(
+            "短線持股檔讀取",
+            f"無法讀取 {holdings_path.name}：{exc}",
+            severity="error",
+            impact="本次無法檢核短線持股出場警報",
+        )
         return [], False
 
     if df.empty:
@@ -194,10 +235,10 @@ def monitor_active_holdings(
     if peak_highs_override is not None:
         peak_highs = peak_highs_override
         yahoo_latest: dict[str, tuple[float, str]] = {}
-        bear_0050, bear_note = False, ""
+        bear_0050, bear_note = bear_guard_override if bear_guard_override is not None else (False, "")
     else:
         peak_highs, yahoo_latest = fetch_holdings_ohlcv_stats(df, official_prices)
-        bear_0050, bear_note = check_0050_bear_guard()
+        bear_0050, bear_note = bear_guard_override if bear_guard_override is not None else check_0050_bear_guard()
 
     radar_top_codes, radar_gate_open = load_latest_radar_top4()
 
@@ -220,12 +261,12 @@ def monitor_active_holdings(
         if note.lower() == "nan":
             note = ""
 
-        # 解析進場日並精準計算持有幾個真實台股交易日
         try:
             entry_dt = datetime.datetime.strptime(entry_str, "%Y-%m-%d").date()
             held_days = twcal.count_tw_trading_days(entry_dt, today_tw)
             auto_deadline = twcal.add_tw_trading_days(entry_dt, MAX_HOLD_DAYS - 1)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("持股 %s 進場日（%s）格式異常，無法計算持有交易日：%s", code, entry_str, exc)
             entry_dt = None
             held_days = 0
             auto_deadline = "—"
@@ -236,10 +277,9 @@ def monitor_active_holdings(
 
         tp_custom = pd.to_numeric(r.get("停利點"), errors="coerce")
         sl_custom = pd.to_numeric(r.get("收盤硬停損"), errors="coerce")
-        tp_px = float(tp_custom) if pd.notna(tp_custom) and float(tp_custom) > 0 else picker.round_tw_tick(cost_px * (1.0 + DEFAULT_TP_PCT))
-        sl_px = float(sl_custom) if pd.notna(sl_custom) and float(sl_custom) > 0 else picker.round_tw_tick(cost_px * (1.0 - DEFAULT_SL_PCT))
+        tp_px = float(tp_custom) if pd.notna(tp_custom) and float(tp_custom) > 0 else round_tw_tick(cost_px * (1.0 + DEFAULT_TP_PCT))
+        sl_px = float(sl_custom) if pd.notna(sl_custom) and float(sl_custom) > 0 else round_tw_tick(cost_px * (1.0 - DEFAULT_SL_PCT))
 
-        # 多源日期比對取最新收盤價（TWSE/TPEx 官方 vs Yahoo v8 vs FinMind，嚴防 OpenAPI 盤後未換日）
         curr_px = np.nan
         px_date = ""
         today_iso = today_tw.strftime("%Y-%m-%d")
@@ -258,9 +298,8 @@ def monitor_active_holdings(
                 curr_px = float(y_px)
                 px_date = y_dt
 
-        # 若仍缺價或資料日期落後今天（且非單元測試模式），向 FinMind 補查當日收盤價
         if peak_highs_override is None and ((not np.isfinite(curr_px)) or (px_date < today_iso)):
-            fm_rows = picker.fetch_finmind_dataset(
+            fm_rows = fetch_finmind_dataset(
                 "TaiwanStockPrice",
                 code,
                 (today_tw - datetime.timedelta(days=10)).strftime("%Y-%m-%d"),
@@ -273,6 +312,12 @@ def monitor_active_holdings(
                     px_date = fm_dt
 
         if not (np.isfinite(curr_px) and curr_px > 0):
+            record_data_issue(
+                f"持股報價 ({code})",
+                f"無法自 TWSE/TPEx、Yahoo 與 FinMind 取得 {code} {name} 最新收盤價",
+                severity="error",
+                impact="該筆持股無法判定停損／移動停利條件，請手動確認",
+            )
             records.append(
                 {
                     "狀態": "⚠️ 無法取得報價",
@@ -294,7 +339,6 @@ def monitor_active_holdings(
             )
             continue
 
-        # 估算扣除賣出稅費後的淨未實現損益與持有期間最高漲幅（供獲利保本檢核）
         cost_total = shares * cost_px * (1.0 + BUY_FEE)
         net_val = shares * curr_px * (1.0 - SELL_FEE - STOCK_TAX)
         pnl_twd = int(round(net_val - cost_total))
@@ -303,7 +347,7 @@ def monitor_active_holdings(
         peak_cl = max(float(peak_highs.get(code, 0.0)), curr_px)
         peak_ret_pct = (peak_cl / cost_px - 1.0) * 100.0
         trail_armed = peak_cl >= cost_px * (1.0 + TRAIL_ARM_PCT)
-        trail_stop_px = picker.round_tw_tick(peak_cl * (1.0 - TRAIL_DROP_PCT))
+        trail_stop_px = round_tw_tick(peak_cl * (1.0 - TRAIL_DROP_PCT))
 
         urgent = False
         next_td = twcal.add_tw_trading_days(today_tw, 1)
@@ -330,7 +374,6 @@ def monitor_active_holdings(
                 action = f"已持有 {held_days} 個交易日（到期日 {deadline_str}）且跌出 Top 10 續榜，請於下個交易日（{next_td}）開盤結清換資金！"
                 urgent = True
         elif curr_px >= tp_px:
-            # v4.0：達 +16% 參考目標不再強制截斷右尾，改提示啟動移動停利或分批減碼
             status = "🎯 達參考停利（續抱追蹤）"
             action = f"收盤 {curr_px:.2f} ≥ 參考停利 {tp_px:.2f}（+{DEFAULT_TP_PCT*100:.0f}%），已啟動移動停利線 {trail_stop_px:.2f}（高點回撤 6% 才出場），可續抱讓獲利奔跑或分批鎖利。"
             urgent = False
@@ -367,8 +410,13 @@ def monitor_active_holdings(
     return records, has_urgent
 
 
-def track_short_history_performance(history_dir: Path) -> dict:
-    """追蹤 history_short/short_picks_YYYY-MM-DD.csv 歷史短線訊號真實勝率（含稅費）"""
+def track_short_history_performance(
+    history_dir: Path,
+    *,
+    ohlcv_override: dict[str, pd.DataFrame] | None = None,
+    write_outputs: bool = True,
+) -> dict[str, Any]:
+    """追蹤 history_short/short_picks_YYYY-MM-DD.csv 歷史短線訊號真實勝率（含稅費與去重疊）。"""
     if not history_dir.exists():
         return {
             "ok": True,
@@ -380,7 +428,7 @@ def track_short_history_performance(history_dir: Path) -> dict:
         }
 
     files = sorted(glob.glob(str(history_dir / "short_picks_*.csv")))
-    raw_entries = []
+    raw_entries: list[dict[str, Any]] = []
     tickers_needed: set[str] = set()
 
     for f in files:
@@ -390,7 +438,8 @@ def track_short_history_performance(history_dir: Path) -> dict:
         sig_date = m.group(1)
         try:
             df = pd.read_csv(f, dtype={"代號": str})
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("讀取歷史短線快照 %s 失敗（已略過）：%s", f, exc)
             continue
         if df.empty:
             continue
@@ -423,21 +472,19 @@ def track_short_history_performance(history_dir: Path) -> dict:
             "trades": [],
         }
 
-    ohlcv_map = picker.fetch_ohlcv_batch(sorted(tickers_needed), period="6mo", max_workers=6)
+    ohlcv_map = ohlcv_override if ohlcv_override is not None else fetch_ohlcv_batch(sorted(tickers_needed), period="6mo", max_workers=6)
 
-    # 非重疊事件去重：同一標的在 MAX_HOLD_DAYS 持倉視窗內重複上榜只計為 1 筆獨立追蹤交易，杜絕多頭連漲重複灌水勝率
     all_sig_dates = sorted({e["sig_date"] for e in raw_entries})
     date_to_idx = {d: i for i, d in enumerate(all_sig_dates)}
     indexed_entries = [{**e, "bar_idx": date_to_idx[e["sig_date"]]} for e in raw_entries]
     dedup_entries = purge_overlapping_signals(indexed_entries, cooldown_bars=MAX_HOLD_DAYS, ticker_key="code", bar_idx_key="bar_idx")
 
-    eval_trades = []
+    eval_trades: list[dict[str, Any]] = []
     for ent in dedup_entries:
         df_px = ohlcv_map.get(ent["ticker"])
         if df_px is None or df_px.empty:
             continue
         sig_ts = pd.to_datetime(ent["sig_date"])
-        # 尋找訊號日當天或之後最近一個交易日作為進場日（嚴格檢查真實開盤價）
         future = df_px[df_px.index >= sig_ts]
         if future.empty:
             continue
@@ -446,7 +493,6 @@ def track_short_history_performance(history_dir: Path) -> dict:
         if not (np.isfinite(entry_open) and entry_open > 0):
             continue
 
-        # 跳空逾 +3% 依紀律放棄進場
         if np.isfinite(ent["prev_close"]) and ent["prev_close"] > 0:
             if (entry_open / ent["prev_close"] - 1.0) > 0.03:
                 continue
@@ -480,7 +526,6 @@ def track_short_history_performance(history_dir: Path) -> dict:
                 trig_reason = "T+1開盤(移動停利+12%/-6%)"
 
             if trig_reason:
-                # 嚴格 T+1 開盤出場（若次日尚無資料則暫以當日收盤估算）
                 if i_day + 1 < len(future):
                     nxt_o = float(future["Open"].iloc[i_day + 1])
                     exit_dt = future.index[i_day + 1]
@@ -512,7 +557,8 @@ def track_short_history_performance(history_dir: Path) -> dict:
         tdf = pd.DataFrame(eval_trades)
         win_rate = float((tdf["淨報酬(%)"] > 0).mean() * 100.0)
         avg_ret = float(tdf["淨報酬(%)"].mean())
-        tdf.to_csv(BASE_DIR / "short_term_perf_summary.csv", index=False, encoding="utf-8-sig")
+        if write_outputs:
+            tdf.to_csv(BASE_DIR / "short_term_perf_summary.csv", index=False, encoding="utf-8-sig")
     else:
         win_rate = 0.0
         avg_ret = 0.0
@@ -525,12 +571,20 @@ def track_short_history_performance(history_dir: Path) -> dict:
         "avg_net_return_pct": round(avg_ret, 2),
         "trades": eval_trades,
     }
-    (BASE_DIR / "short_term_perf_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    if write_outputs:
+        (BASE_DIR / "short_term_perf_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return summary
 
 
-def render_exit_report_html(records: list[dict], perf: dict, today_str: str, run_ts: str, has_urgent: bool) -> str:
-    """輸出盤後短線出場警報／每日盤後持股損益 HTML 信件"""
+def render_exit_report_html(
+    records: list[dict[str, Any]],
+    perf: dict[str, Any],
+    today_str: str,
+    run_ts: str,
+    has_urgent: bool,
+    health_issues: list[DataIssue] | list[dict[str, Any]] | None = None,
+) -> str:
+    """輸出盤後短線出場警報／每日盤後持股損益 HTML 信件（含資料健康度警示橫幅）。"""
     banner_bg = "#b91c1c" if has_urgent else "#0f766e"
     banner_title = (
         f"【{today_str}台股短期出場警報】🚨 有持股觸發出場條件！"
@@ -540,17 +594,19 @@ def render_exit_report_html(records: list[dict], perf: dict, today_str: str, run
     tot_pnl = sum(int(r["未實現損益(元)"]) for r in records if isinstance(r.get("未實現損益(元)"), (int, float)))
     tot_pnl_str = f"{tot_pnl:+,} 元" if records else "0 元"
     tot_pnl_badge = f"目前持有 {len(records)} 檔 ｜ 短線合計未實現損益：{tot_pnl_str}"
+    issues = health_issues if health_issues is not None else get_health_tracker().issues()
+    health_banner = render_health_banner_html(issues, title="⚠️ 盤後出場監控資料缺漏／降級警示")
 
     if not records:
         rows_html = """
         <tr>
-          <td colspan="10" style="padding:20px; text-align:center; color:#64748b;">
-            目前 <code>short_term_holdings.csv</code> 尚無持有部位。買進成交後請於該檔新增一行即可自動開啟每日 14:35 出場監控。
+          <td colspan="4" style="padding:20px; text-align:center; color:#64748b;">
+            目前 <code>short_term_holdings.csv</code> 尚無持有部位。買進成交後請於該檔新增一行即可自動開啟每日 14:30 出場監控。
           </td>
         </tr>
         """
     else:
-        parts = []
+        parts: list[str] = []
         for r in records:
             bg = "#fef2f2" if r["urgent"] else "#ffffff"
             pnl = r["未實現損益(元)"]
@@ -604,6 +660,7 @@ def render_exit_report_html(records: list[dict], perf: dict, today_str: str, run
       <h2 style="margin:0 0 4px 0; font-size:18px;">{banner_title}</h2>
       <p style="margin:0; font-size:11.5px; color:#f1f5f9;">{tot_pnl_badge} ｜ 檢查時間：{run_ts}</p>
     </div>
+{health_banner}
     <div style="padding:14px 14px;">
       <table style="width:100%; border-collapse:collapse; table-layout:fixed; font-size:11px; line-height:1.4;">
         <thead>
@@ -628,25 +685,26 @@ def render_exit_report_html(records: list[dict], perf: dict, today_str: str, run
 """
 
 
-def run_exit_monitor() -> dict:
-    """執行每日 14:35 盤後持股出場監控與 history_short/ 歷史短線對帳"""
-    picker.load_dotenv_file()
-    now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
-    today_tw = now_tw.date()
+def run_exit_monitor() -> dict[str, Any]:
+    """執行每日 14:30 盤後持股出場監控與 history_short/ 歷史短線對帳。"""
+    load_dotenv_file()
+    tracker = reset_health_tracker()
+    current_tw = now_tw()
+    today_tw = current_tw.date()
     today_str = today_tw.strftime("%Y-%m-%d")
-    run_ts = now_tw.strftime("%Y-%m-%d %H:%M (台北時間)")
+    run_ts = current_tw.strftime("%Y-%m-%d %H:%M (台北時間)")
 
     if not twcal.is_tw_trading_day(today_tw):
-        print(f"今日（{today_str}）為台灣股市休市日，仍可執行靜態檢視。")
+        logger.info("今日（%s）為台灣股市休市日，仍執行靜態檢視。", today_str)
 
-    print("1/2 正在讀取最新官方收盤價並檢核 short_term_holdings.csv 持股...")
+    logger.info("1/2 讀取最新官方收盤價並檢核 short_term_holdings.csv 持股...")
     official_prices = fetch_latest_official_closes()
     records, has_urgent = monitor_active_holdings(HOLDINGS_FILE, official_prices, today_tw)
 
-    print("2/2 正在掃描 history_short/ 歷史短線訊號對帳...")
+    logger.info("2/2 掃描 history_short/ 歷史短線訊號對帳...")
     perf = track_short_history_performance(HISTORY_SHORT_DIR)
 
-    html_doc = render_exit_report_html(records, perf, today_str, run_ts, has_urgent)
+    html_doc = render_exit_report_html(records, perf, today_str, run_ts, has_urgent, health_issues=tracker.issues())
     (BASE_DIR / "short_term_exit_report.html").write_text(html_doc, encoding="utf-8")
 
     summary = {
@@ -655,6 +713,7 @@ def run_exit_monitor() -> dict:
         "is_trading_day": twcal.is_tw_trading_day(today_tw),
         "holding_count": len(records),
         "has_urgent_alerts": has_urgent,
+        "data_health": tracker.summary_dict(),
         "holdings": records,
         "history_perf": {
             "snapshots": perf["snapshots"],

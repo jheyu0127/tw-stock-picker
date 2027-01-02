@@ -12,6 +12,13 @@
   .\.venv\Scripts\python.exe -u overnight_500_10y_eval.py
 """
 
+import sys
+from pathlib import Path as _BootstrapPath
+
+for _p in (str(_BootstrapPath(__file__).resolve().parent.parent), str(_BootstrapPath(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import datetime
 import json
 from pathlib import Path
@@ -26,7 +33,7 @@ import pandas as pd
 import robustness_audit as ra
 import walkforward_10y_3factor_eval as wf
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 OUT_JSON = BASE_DIR / "overnight_10y_500_report.json"
 OUT_CHART = BASE_DIR / "backtest_10y_500_chart.png"
 
