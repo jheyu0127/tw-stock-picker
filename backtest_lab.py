@@ -24,7 +24,6 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 import robustness_audit as ra
-import walkforward_10y_3factor_eval as wf
 
 BASE_DIR = Path(__file__).resolve().parent
 CACHE_DIR = BASE_DIR / "backtest_cache"
@@ -130,7 +129,7 @@ def run_backtest_lab(universe_size: int = 120, refresh_cache: bool = False) -> d
     panels, meta = ra.load_or_build_clean_panels(universe_size=universe_size, period="5y", refresh=refresh_cache)
     cal = panels["Close"].index
     tks = list(panels["Close"].columns)
-    rev_panel = wf.fetch_or_load_monthly_revenue(tks, cal, refresh=refresh_cache)
+    rev_panel = ra.fetch_or_load_monthly_revenue(tks, cal, refresh=refresh_cache)
 
     extra = {"rev_sustained": rev_panel}
     chip_path = CACHE_DIR / "finmind_chips_4y_n120.pkl"

@@ -1,6 +1,6 @@
 {
-  "generated_at": "2027-01-02 02:33:40",
-  "elapsed_sec": 87.2,
+  "generated_at": "2027-01-02 15:40:02",
+  "elapsed_sec": 22.3,
   "data_meta": {
     "generated_at": "2027-01-02 02:32:25",
     "universe_requested": 240,
@@ -9,1084 +9,137 @@
     "end_date": "2026-12-31",
     "split_fixes_count": 8
   },
-  "overlap_audit": {
-    "B": {
-      "overlapping_duplicated": {
-        "n": 927,
-        "win_pct": 41.6,
-        "pf": 0.93,
-        "exp_pct": -0.21
-      },
-      "purged_independent": {
-        "n": 774,
-        "win_pct": 41.0,
-        "pf": 0.87,
-        "exp_pct": -0.41
-      },
-      "duplicate_ratio_pct": 16.5
-    },
-    "C": {
-      "overlapping_duplicated": {
-        "n": 2319,
-        "win_pct": 42.8,
-        "pf": 0.95,
-        "exp_pct": -0.15
-      },
-      "purged_independent": {
-        "n": 1622,
-        "win_pct": 42.4,
-        "pf": 0.94,
-        "exp_pct": -0.2
-      },
-      "duplicate_ratio_pct": 30.1
-    },
-    "K": {
-      "overlapping_duplicated": {
-        "n": 1294,
-        "win_pct": 41.9,
-        "pf": 0.89,
-        "exp_pct": -0.33
-      },
-      "purged_independent": {
-        "n": 1132,
-        "win_pct": 42.2,
-        "pf": 0.91,
-        "exp_pct": -0.29
-      },
-      "duplicate_ratio_pct": 12.5
-    },
-    "W": {
-      "overlapping_duplicated": {
-        "n": 4230,
-        "win_pct": 46.4,
-        "pf": 1.03,
-        "exp_pct": 0.08
-      },
-      "purged_independent": {
-        "n": 2020,
-        "win_pct": 46.6,
-        "pf": 1.08,
-        "exp_pct": 0.23
-      },
-      "duplicate_ratio_pct": 52.2
-    },
-    "M": {
-      "overlapping_duplicated": {
-        "n": 5164,
-        "win_pct": 45.7,
-        "pf": 1.11,
-        "exp_pct": 0.42
-      },
-      "purged_independent": {
-        "n": 1226,
-        "win_pct": 45.6,
-        "pf": 1.07,
-        "exp_pct": 0.29
-      },
-      "duplicate_ratio_pct": 76.3
-    }
-  },
-  "bias_comparison": {
-    "same_day_close_sl_static_pool": {
-      "name": "Bias_SameDayCloseSL",
-      "label_zh": "對照｜舊版同日收盤停損前視偏誤(-7%)",
-      "sl_pct": -0.07,
-      "tp_pct": null,
-      "hold_days": 7,
-      "cagr_pct": -7.95,
-      "mdd_pct": -73.6,
-      "calmar": -0.11,
-      "sharpe": -0.36,
-      "psr": 0.1364,
-      "trades": {
-        "n": 879,
-        "win_pct": 39.8,
-        "pf": 0.92,
-        "exp_pct": -0.29,
-        "avg_win_pct": 8.13,
-        "avg_loss_pct": -5.85
-      },
-      "exit_reasons": {
-        "SL": 227,
-        "TIME7": 652
-      },
-      "yearly_ret_pct": {
-        "2017": -7.8,
-        "2018": -36.6,
-        "2019": 2.5,
-        "2020": 14.9,
-        "2021": -27.7,
-        "2022": -8.8,
-        "2023": -10.5,
-        "2024": -9.2,
-        "2025": 9.9,
-        "2026": 17.6
-      }
-    },
-    "static_pool_no_pit": {
-      "name": "Bias_StaticPool_v31",
-      "label_zh": "對照｜靜態2026池未用PIT(-7%, 無停利)",
-      "sl_pct": -0.07,
-      "tp_pct": null,
-      "hold_days": 7,
-      "cagr_pct": -1.94,
-      "mdd_pct": -62.17,
-      "calmar": -0.03,
-      "sharpe": -0.05,
-      "psr": 0.4376,
-      "trades": {
-        "n": 885,
-        "win_pct": 42.6,
-        "pf": 1.02,
-        "exp_pct": 0.07,
-        "avg_win_pct": 8.19,
-        "avg_loss_pct": -5.96
-      },
-      "exit_reasons": {
-        "SL": 234,
-        "TIME7": 651
-      },
-      "yearly_ret_pct": {
-        "2017": 0.7,
-        "2018": -35.4,
-        "2019": 16.3,
-        "2020": 36.5,
-        "2021": -22.8,
-        "2022": -10.2,
-        "2023": -7.0,
-        "2024": -11.0,
-        "2025": 16.1,
-        "2026": 23.8
-      }
-    }
-  },
-  "short_term_10y_pit": [
+  "short_term": [
     {
-      "name": "S0_OldLive_SL7_TP8_BE8",
-      "label_zh": "舊實盤｜SL-7% / 硬停利+8% / 保本+8%→+2% / 7日",
-      "sl_pct": -0.07,
-      "tp_pct": 0.08,
-      "hold_days": 7,
-      "cagr_pct": -9.33,
-      "mdd_pct": -75.05,
-      "calmar": -0.12,
-      "sharpe": -0.47,
-      "psr": 0.0791,
-      "trades": {
-        "n": 988,
-        "win_pct": 43.7,
-        "pf": 0.9,
-        "exp_pct": -0.34,
-        "avg_win_pct": 7.16,
-        "avg_loss_pct": -6.16
-      },
-      "exit_reasons": {
-        "TP": 226,
-        "SL": 259,
-        "TIME7": 503
-      },
-      "yearly_ret_pct": {
-        "2017": -17.0,
-        "2018": -41.1,
-        "2019": 15.0,
-        "2020": 37.7,
-        "2021": -31.0,
-        "2022": -10.9,
-        "2023": -17.9,
-        "2024": -14.4,
-        "2025": 2.8,
-        "2026": 17.5
-      },
-      "dsr": {
-        "observed_sharpe": -0.467,
-        "n_trials": 12,
-        "trial_sr_std": 0.178,
-        "expected_max_sr_null": 0.296,
-        "dsr_probability": 0.0106
-      },
-      "bootstrap_ci95": {
+      "name": "ST_OldLive_SL7_TP8_7D",
+      "cagr_pct": -8.75,
+      "mdd_pct": -76.96,
+      "sharpe": -0.39,
+      "trades": 1033,
+      "pf": 0.94,
+      "exp_pct": -0.22,
+      "ci95": {
         "cagr_ci95": [
-          -21.92,
-          2.6
+          -22.29,
+          3.02
         ],
         "sharpe_ci95": [
-          -1.15,
-          0.16
+          -1.11,
+          0.18
         ],
         "mdd_ci95": [
-          -90.19,
-          -41.94
+          -91.62,
+          -45.24
         ]
       }
     },
     {
-      "name": "S1_v31_SL7_NoTP",
-      "label_zh": "舊研究v3.1｜SL-7% / 無硬停利 / 7日續榜",
-      "sl_pct": -0.07,
-      "tp_pct": null,
-      "hold_days": 7,
-      "cagr_pct": -0.21,
-      "mdd_pct": -58.73,
-      "calmar": -0.0,
-      "sharpe": 0.03,
-      "psr": 0.5402,
-      "trades": {
-        "n": 876,
-        "win_pct": 42.7,
-        "pf": 1.03,
-        "exp_pct": 0.11,
-        "avg_win_pct": 8.36,
-        "avg_loss_pct": -6.04
-      },
-      "exit_reasons": {
-        "SL": 232,
-        "TIME7": 644
-      },
-      "yearly_ret_pct": {
-        "2017": 0.7,
-        "2018": -35.4,
-        "2019": 16.3,
-        "2020": 39.7,
-        "2021": -28.8,
-        "2022": -8.0,
-        "2023": -2.3,
-        "2024": -12.0,
-        "2025": 27.6,
-        "2026": 29.9
-      },
-      "dsr": {
-        "observed_sharpe": 0.033,
-        "n_trials": 12,
-        "trial_sr_std": 0.178,
-        "expected_max_sr_null": 0.296,
-        "dsr_probability": 0.2141
-      },
-      "bootstrap_ci95": {
+      "name": "ST_v40_W2M2_SL9_Tr12_6_10D",
+      "cagr_pct": 11.96,
+      "mdd_pct": -36.22,
+      "sharpe": 0.64,
+      "trades": 575,
+      "pf": 1.37,
+      "exp_pct": 1.16,
+      "ci95": {
         "cagr_ci95": [
-          -14.61,
-          14.67
+          -0.24,
+          26.98
         ],
         "sharpe_ci95": [
-          -0.67,
-          0.66
+          -0.0,
+          1.29
         ],
         "mdd_ci95": [
-          -82.08,
-          -31.59
+          -51.44,
+          -18.92
         ]
       }
     },
     {
-      "name": "S2_SL8_TP12_BE10",
-      "label_zh": "拉大A｜SL-8% / 停利+12% / 保本+10%→+3% / 7日",
-      "sl_pct": -0.08,
-      "tp_pct": 0.12,
-      "hold_days": 7,
-      "cagr_pct": -1.45,
-      "mdd_pct": -56.73,
-      "calmar": -0.03,
-      "sharpe": -0.03,
-      "psr": 0.4609,
-      "trades": {
-        "n": 912,
-        "win_pct": 43.9,
-        "pf": 1.02,
-        "exp_pct": 0.06,
-        "avg_win_pct": 8.11,
-        "avg_loss_pct": -6.23
-      },
-      "exit_reasons": {
-        "TIME7": 586,
-        "TP": 131,
-        "SL": 188,
-        "BE": 7
-      },
-      "yearly_ret_pct": {
-        "2017": 6.0,
-        "2018": -33.4,
-        "2019": -5.6,
-        "2020": 22.6,
-        "2021": -29.0,
-        "2022": -8.6,
-        "2023": 16.0,
-        "2024": -0.1,
-        "2025": 16.9,
-        "2026": 19.7
-      },
-      "dsr": {
-        "observed_sharpe": -0.033,
-        "n_trials": 12,
-        "trial_sr_std": 0.178,
-        "expected_max_sr_null": 0.296,
-        "dsr_probability": 0.1608
-      },
-      "bootstrap_ci95": {
+      "name": "ST_v40_W2M2_SL10_Tr12_6_10D",
+      "cagr_pct": 12.27,
+      "mdd_pct": -34.98,
+      "sharpe": 0.65,
+      "trades": 567,
+      "pf": 1.4,
+      "exp_pct": 1.26,
+      "ci95": {
         "cagr_ci95": [
-          -14.5,
-          12.59
+          0.14,
+          29.18
         ],
         "sharpe_ci95": [
-          -0.69,
-          0.59
+          0.03,
+          1.34
         ],
         "mdd_ci95": [
-          -81.33,
-          -31.7
-        ]
-      }
-    },
-    {
-      "name": "S3_SL85_TP14_Tr10_5",
-      "label_zh": "拉大B｜SL-8.5% / 停利+14% / 移動停利+10%回撤5% / 7日",
-      "sl_pct": -0.085,
-      "tp_pct": 0.14,
-      "hold_days": 7,
-      "cagr_pct": -2.28,
-      "mdd_pct": -63.66,
-      "calmar": -0.04,
-      "sharpe": -0.07,
-      "psr": 0.4169,
-      "trades": {
-        "n": 893,
-        "win_pct": 45.1,
-        "pf": 1.01,
-        "exp_pct": 0.05,
-        "avg_win_pct": 7.74,
-        "avg_loss_pct": -6.27
-      },
-      "exit_reasons": {
-        "TRAIL": 29,
-        "TIME7": 603,
-        "TP": 95,
-        "SL": 166
-      },
-      "yearly_ret_pct": {
-        "2017": -9.7,
-        "2018": -29.8,
-        "2019": -8.2,
-        "2020": 17.1,
-        "2021": -26.7,
-        "2022": -12.5,
-        "2023": 12.6,
-        "2024": 4.4,
-        "2025": 30.6,
-        "2026": 20.2
-      },
-      "dsr": {
-        "observed_sharpe": -0.07,
-        "n_trials": 12,
-        "trial_sr_std": 0.178,
-        "expected_max_sr_null": 0.296,
-        "dsr_probability": 0.135
-      },
-      "bootstrap_ci95": {
-        "cagr_ci95": [
-          -15.9,
-          11.59
-        ],
-        "sharpe_ci95": [
-          -0.73,
-          0.55
-        ],
-        "mdd_ci95": [
-          -83.23,
-          -32.56
-        ]
-      }
-    },
-    {
-      "name": "S4_SL9_TP14_Tr10_5",
-      "label_zh": "拉大C｜SL-9% / 停利+14% / 移動停利+10%回撤5% / 7日",
-      "sl_pct": -0.09,
-      "tp_pct": 0.14,
-      "hold_days": 7,
-      "cagr_pct": 0.46,
-      "mdd_pct": -58.24,
-      "calmar": 0.01,
-      "sharpe": 0.06,
-      "psr": 0.5735,
-      "trades": {
-        "n": 879,
-        "win_pct": 45.3,
-        "pf": 1.04,
-        "exp_pct": 0.14,
-        "avg_win_pct": 7.93,
-        "avg_loss_pct": -6.31
-      },
-      "exit_reasons": {
-        "TRAIL": 31,
-        "TIME7": 602,
-        "TP": 98,
-        "SL": 148
-      },
-      "yearly_ret_pct": {
-        "2017": 5.1,
-        "2018": -31.9,
-        "2019": 1.5,
-        "2020": 17.7,
-        "2021": -22.3,
-        "2022": -12.6,
-        "2023": 6.1,
-        "2024": 4.9,
-        "2025": 33.5,
-        "2026": 21.5
-      },
-      "dsr": {
-        "observed_sharpe": 0.061,
-        "n_trials": 12,
-        "trial_sr_std": 0.178,
-        "expected_max_sr_null": 0.296,
-        "dsr_probability": 0.2396
-      },
-      "bootstrap_ci95": {
-        "cagr_ci95": [
-          -11.75,
-          14.75
-        ],
-        "sharpe_ci95": [
-          -0.54,
-          0.67
-        ],
-        "mdd_ci95": [
-          -77.9,
-          -28.17
-        ]
-      }
-    },
-    {
-      "name": "S5_SL9_TP15_BE10",
-      "label_zh": "拉大D｜SL-9% / 停利+15% / 保本+10%→+2.5% / 7日",
-      "sl_pct": -0.09,
-      "tp_pct": 0.15,
-      "hold_days": 7,
-      "cagr_pct": -0.27,
-      "mdd_pct": -58.24,
-      "calmar": -0.0,
-      "sharpe": 0.02,
-      "psr": 0.5288,
-      "trades": {
-        "n": 878,
-        "win_pct": 44.5,
-        "pf": 1.03,
-        "exp_pct": 0.12,
-        "avg_win_pct": 7.97,
-        "avg_loss_pct": -6.19
-      },
-      "exit_reasons": {
-        "TIME7": 631,
-        "TP": 83,
-        "SL": 147,
-        "BE": 17
-      },
-      "yearly_ret_pct": {
-        "2017": -3.0,
-        "2018": -34.2,
-        "2019": 2.9,
-        "2020": 12.9,
-        "2021": -24.5,
-        "2022": -12.3,
-        "2023": 31.6,
-        "2024": 8.2,
-        "2025": 23.9,
-        "2026": 12.9
-      },
-      "dsr": {
-        "observed_sharpe": 0.024,
-        "n_trials": 12,
-        "trial_sr_std": 0.178,
-        "expected_max_sr_null": 0.296,
-        "dsr_probability": 0.2059
-      },
-      "bootstrap_ci95": {
-        "cagr_ci95": [
-          -12.62,
-          13.72
-        ],
-        "sharpe_ci95": [
-          -0.6,
-          0.65
-        ],
-        "mdd_ci95": [
-          -79.13,
-          -29.2
-        ]
-      }
-    },
-    {
-      "name": "S6_SL9_NoTP_Tr10_5",
-      "label_zh": "拉大E｜SL-9% / 無硬頂 / 移動停利+10%回撤5% / 7日",
-      "sl_pct": -0.09,
-      "tp_pct": null,
-      "hold_days": 7,
-      "cagr_pct": 2.15,
-      "mdd_pct": -50.58,
-      "calmar": 0.04,
-      "sharpe": 0.14,
-      "psr": 0.6671,
-      "trades": {
-        "n": 860,
-        "win_pct": 44.3,
-        "pf": 1.05,
-        "exp_pct": 0.17,
-        "avg_win_pct": 8.03,
-        "avg_loss_pct": -6.08
-      },
-      "exit_reasons": {
-        "TRAIL": 58,
-        "TIME7": 669,
-        "SL": 133
-      },
-      "yearly_ret_pct": {
-        "2017": 9.1,
-        "2018": -30.2,
-        "2019": 3.0,
-        "2020": 34.3,
-        "2021": -27.3,
-        "2022": -2.6,
-        "2023": -1.9,
-        "2024": -5.0,
-        "2025": 30.4,
-        "2026": 26.5
-      },
-      "dsr": {
-        "observed_sharpe": 0.143,
-        "n_trials": 12,
-        "trial_sr_std": 0.178,
-        "expected_max_sr_null": 0.296,
-        "dsr_probability": 0.3223
-      },
-      "bootstrap_ci95": {
-        "cagr_ci95": [
-          -11.62,
-          18.1
-        ],
-        "sharpe_ci95": [
-          -0.53,
-          0.78
-        ],
-        "mdd_ci95": [
-          -76.41,
-          -27.23
-        ]
-      }
-    },
-    {
-      "name": "S7_SL9_NoTP_Tr12_5",
-      "label_zh": "拉大F｜SL-9% / 無硬頂 / 移動停利+12%回撤5% / 7日",
-      "sl_pct": -0.09,
-      "tp_pct": null,
-      "hold_days": 7,
-      "cagr_pct": 0.52,
-      "mdd_pct": -50.88,
-      "calmar": 0.01,
-      "sharpe": 0.07,
-      "psr": 0.5809,
-      "trades": {
-        "n": 856,
-        "win_pct": 43.3,
-        "pf": 1.02,
-        "exp_pct": 0.09,
-        "avg_win_pct": 8.1,
-        "avg_loss_pct": -6.04
-      },
-      "exit_reasons": {
-        "TIME7": 677,
-        "SL": 137,
-        "TRAIL": 42
-      },
-      "yearly_ret_pct": {
-        "2017": -4.9,
-        "2018": -30.2,
-        "2019": -0.0,
-        "2020": 35.0,
-        "2021": -26.3,
-        "2022": -2.0,
-        "2023": -1.9,
-        "2024": -5.0,
-        "2025": 30.5,
-        "2026": 25.4
-      },
-      "dsr": {
-        "observed_sharpe": 0.068,
-        "n_trials": 12,
-        "trial_sr_std": 0.178,
-        "expected_max_sr_null": 0.296,
-        "dsr_probability": 0.2454
-      },
-      "bootstrap_ci95": {
-        "cagr_ci95": [
-          -12.65,
-          15.7
-        ],
-        "sharpe_ci95": [
-          -0.59,
-          0.7
-        ],
-        "mdd_ci95": [
-          -79.14,
-          -28.36
-        ]
-      }
-    },
-    {
-      "name": "S8_SL9_NoTP_Pure",
-      "label_zh": "拉大G｜SL-9% / 無硬頂 / 純7日續榜",
-      "sl_pct": -0.09,
-      "tp_pct": null,
-      "hold_days": 7,
-      "cagr_pct": -1.29,
-      "mdd_pct": -57.18,
-      "calmar": -0.02,
-      "sharpe": -0.02,
-      "psr": 0.4763,
-      "trades": {
-        "n": 841,
-        "win_pct": 42.7,
-        "pf": 1.01,
-        "exp_pct": 0.05,
-        "avg_win_pct": 8.26,
-        "avg_loss_pct": -6.07
-      },
-      "exit_reasons": {
-        "TIME7": 699,
-        "SL": 142
-      },
-      "yearly_ret_pct": {
-        "2017": -4.9,
-        "2018": -31.7,
-        "2019": -10.6,
-        "2020": 35.8,
-        "2021": -23.6,
-        "2022": -9.2,
-        "2023": 9.2,
-        "2024": -12.9,
-        "2025": 26.9,
-        "2026": 30.6
-      },
-      "dsr": {
-        "observed_sharpe": -0.02,
-        "n_trials": 12,
-        "trial_sr_std": 0.178,
-        "expected_max_sr_null": 0.296,
-        "dsr_probability": 0.1704
-      },
-      "bootstrap_ci95": {
-        "cagr_ci95": [
-          -13.04,
-          12.9
-        ],
-        "sharpe_ci95": [
-          -0.6,
-          0.6
-        ],
-        "mdd_ci95": [
-          -80.98,
-          -30.29
-        ]
-      }
-    },
-    {
-      "name": "S9_SL10_TP16_Tr12_6",
-      "label_zh": "拉大H｜SL-10% / 停利+16% / 移動停利+12%回撤6% / 7日",
-      "sl_pct": -0.1,
-      "tp_pct": 0.16,
-      "hold_days": 7,
-      "cagr_pct": -3.28,
-      "mdd_pct": -62.06,
-      "calmar": -0.05,
-      "sharpe": -0.13,
-      "psr": 0.3489,
-      "trades": {
-        "n": 867,
-        "win_pct": 44.5,
-        "pf": 1.0,
-        "exp_pct": -0.01,
-        "avg_win_pct": 7.94,
-        "avg_loss_pct": -6.38
-      },
-      "exit_reasons": {
-        "TIME7": 664,
-        "TP": 71,
-        "SL": 117,
-        "TRAIL": 15
-      },
-      "yearly_ret_pct": {
-        "2017": -10.7,
-        "2018": -41.7,
-        "2019": -6.9,
-        "2020": 23.2,
-        "2021": -20.3,
-        "2022": -12.1,
-        "2023": 17.1,
-        "2024": 6.2,
-        "2025": 6.2,
-        "2026": 35.7
-      },
-      "dsr": {
-        "observed_sharpe": -0.129,
-        "n_trials": 12,
-        "trial_sr_std": 0.178,
-        "expected_max_sr_null": 0.296,
-        "dsr_probability": 0.1
-      },
-      "bootstrap_ci95": {
-        "cagr_ci95": [
-          -15.73,
-          9.71
-        ],
-        "sharpe_ci95": [
-          -0.76,
-          0.47
-        ],
-        "mdd_ci95": [
-          -85.39,
-          -31.69
-        ]
-      }
-    },
-    {
-      "name": "S10_SL9_TP15_Tr10_5_10D",
-      "label_zh": "拉大I｜SL-9% / 停利+15% / 移動+10%回撤5% / 10日",
-      "sl_pct": -0.09,
-      "tp_pct": 0.15,
-      "hold_days": 10,
-      "cagr_pct": 0.07,
-      "mdd_pct": -49.47,
-      "calmar": 0.0,
-      "sharpe": 0.04,
-      "psr": 0.5482,
-      "trades": {
-        "n": 709,
-        "win_pct": 44.3,
-        "pf": 1.07,
-        "exp_pct": 0.28,
-        "avg_win_pct": 9.34,
-        "avg_loss_pct": -6.92
-      },
-      "exit_reasons": {
-        "TRAIL": 38,
-        "TIME10": 415,
-        "SL": 154,
-        "TP": 102
-      },
-      "yearly_ret_pct": {
-        "2017": -4.3,
-        "2018": -38.8,
-        "2019": 8.0,
-        "2020": 17.3,
-        "2021": -3.2,
-        "2022": -14.6,
-        "2023": 8.4,
-        "2024": 13.5,
-        "2025": 10.6,
-        "2026": 27.3
-      },
-      "dsr": {
-        "observed_sharpe": 0.04,
-        "n_trials": 12,
-        "trial_sr_std": 0.178,
-        "expected_max_sr_null": 0.296,
-        "dsr_probability": 0.2201
-      },
-      "bootstrap_ci95": {
-        "cagr_ci95": [
-          -12.41,
-          14.54
-        ],
-        "sharpe_ci95": [
-          -0.59,
-          0.67
-        ],
-        "mdd_ci95": [
-          -79.46,
-          -28.97
-        ]
-      }
-    },
-    {
-      "name": "S11_SL10_NoTP_Tr12_6_10D",
-      "label_zh": "拉大J｜SL-10% / 無硬頂 / 移動+12%回撤6% / 10日",
-      "sl_pct": -0.1,
-      "tp_pct": null,
-      "hold_days": 10,
-      "cagr_pct": 4.97,
-      "mdd_pct": -46.71,
-      "calmar": 0.11,
-      "sharpe": 0.27,
-      "psr": 0.7906,
-      "trades": {
-        "n": 642,
-        "win_pct": 46.4,
-        "pf": 1.14,
-        "exp_pct": 0.52,
-        "avg_win_pct": 9.16,
-        "avg_loss_pct": -6.97
-      },
-      "exit_reasons": {
-        "TIME10": 488,
-        "TRAIL": 52,
-        "SL": 102
-      },
-      "yearly_ret_pct": {
-        "2017": -0.8,
-        "2018": -39.8,
-        "2019": 13.7,
-        "2020": 34.0,
-        "2021": -20.0,
-        "2022": -9.2,
-        "2023": 33.4,
-        "2024": 16.6,
-        "2025": 14.9,
-        "2026": 40.6
-      },
-      "dsr": {
-        "observed_sharpe": 0.268,
-        "n_trials": 12,
-        "trial_sr_std": 0.178,
-        "expected_max_sr_null": 0.296,
-        "dsr_probability": 0.4665
-      },
-      "bootstrap_ci95": {
-        "cagr_ci95": [
-          -9.65,
-          25.26
-        ],
-        "sharpe_ci95": [
-          -0.38,
-          1.03
-        ],
-        "mdd_ci95": [
-          -81.0,
-          -28.52
+          -54.12,
+          -19.17
         ]
       }
     }
   ],
-  "short_term_cpcv_pbo": {
+  "short_cpcv": {
     "n_blocks": 6,
     "embargo_bars": 10,
     "n_splits": 20,
-    "pbo": 0.2,
-    "pbo_pct": 20.0,
-    "median_logit": 1.204,
-    "mean_selected_is_sharpe": 0.247,
-    "mean_selected_oos_sharpe": 0.059,
-    "oos_neg_sharpe_pct": 50.0,
+    "pbo": 1.0,
+    "pbo_pct": 100.0,
+    "median_logit": 0.0,
+    "mean_selected_is_sharpe": 0.653,
+    "mean_selected_oos_sharpe": 0.568,
+    "oos_neg_sharpe_pct": 15.0,
     "winner_counts": {
-      "S1_v31_SL7_NoTP": 2,
-      "S4_SL9_TP14_Tr10_5": 1,
-      "S6_SL9_NoTP_Tr10_5": 4,
-      "S11_SL10_NoTP_Tr12_6_10D": 13
+      "ST_v40_W2M2_SL9_Tr12_6_10D": 10,
+      "ST_v40_W2M2_SL10_Tr12_6_10D": 10
     }
   },
-  "short_term_walk_forward_oos": {
-    "stitched_cagr_pct": 8.41,
-    "stitched_mdd_pct": -41.98,
-    "stitched_sharpe": 0.4,
-    "folds": [
-      {
-        "fold": 1,
-        "train": "2017-07-21~2020-01-02",
-        "test": "2020-01-17~2021-06-11",
-        "selected_on_train": "S6_SL9_NoTP_Tr10_5",
-        "train_sharpe": -0.35,
-        "oos_sharpe": 0.58,
-        "oos_ret_pct": 18.44
-      },
-      {
-        "fold": 2,
-        "train": "2017-07-21~2021-05-28",
-        "test": "2021-06-15~2022-10-24",
-        "selected_on_train": "S6_SL9_NoTP_Tr10_5",
-        "train_sharpe": 0.03,
-        "oos_sharpe": -0.4,
-        "oos_ret_pct": -10.52
-      },
-      {
-        "fold": 3,
-        "train": "2017-07-21~2022-10-07",
-        "test": "2022-10-25~2024-03-20",
-        "selected_on_train": "S6_SL9_NoTP_Tr10_5",
-        "train_sharpe": -0.14,
-        "oos_sharpe": 0.14,
-        "oos_ret_pct": 3.12
-      },
-      {
-        "fold": 4,
-        "train": "2017-07-21~2024-03-06",
-        "test": "2024-03-21~2025-08-07",
-        "selected_on_train": "S11_SL10_NoTP_Tr12_6_10D",
-        "train_sharpe": 0.05,
-        "oos_sharpe": -0.17,
-        "oos_ret_pct": -5.47
-      },
-      {
-        "fold": 5,
-        "train": "2017-07-21~2025-07-24",
-        "test": "2025-08-08~2026-12-31",
-        "selected_on_train": "S11_SL10_NoTP_Tr12_6_10D",
-        "train_sharpe": 0.01,
-        "oos_sharpe": 1.49,
-        "oos_ret_pct": 66.3
-      }
-    ]
-  },
-  "long_term_10y_pit": [
+  "long_term": [
     {
-      "name": "LT0_0050_BH",
-      "label_zh": "0050 買進持有（10年基準）",
+      "name": "LT_0050_BH",
       "cagr_mean": 20.69,
       "cagr_std": 0.0,
-      "cagr_min": 20.69,
       "mdd_mean": -33.83,
-      "mdd_worst": -33.83,
       "sharpe_mean": 0.93,
       "calmar_mean": 0.61,
-      "fee_drag_mean_pct": 0.34,
-      "avg_exposure_pct": 100.0,
       "dsr": {
         "observed_sharpe": 0.926,
-        "n_trials": 7,
-        "trial_sr_std": 0.065,
-        "expected_max_sr_null": 0.09,
-        "dsr_probability": 0.9941
+        "n_trials": 3,
+        "trial_sr_std": 0.35,
+        "expected_max_sr_null": 0.298,
+        "dsr_probability": 0.9705
       }
     },
     {
-      "name": "LT1_v40_NoBuf_NoHyst",
-      "label_zh": "v4.0 純動能無緩衝無遲滯",
-      "cagr_mean": 24.23,
-      "cagr_std": 1.74,
-      "cagr_min": 21.08,
-      "mdd_mean": -36.09,
-      "mdd_worst": -37.88,
-      "sharpe_mean": 1.03,
-      "calmar_mean": 0.67,
-      "fee_drag_mean_pct": 55.16,
-      "avg_exposure_pct": 76.4,
-      "dsr": {
-        "observed_sharpe": 1.09,
-        "n_trials": 7,
-        "trial_sr_std": 0.065,
-        "expected_max_sr_null": 0.09,
-        "dsr_probability": 0.9985
-      }
-    },
-    {
-      "name": "LT2_v43_R2_RB8_NoHyst",
-      "label_zh": "v4.3 品質動能R² + RB8（無遲滯）",
-      "cagr_mean": 20.55,
-      "cagr_std": 1.4,
-      "cagr_min": 17.97,
-      "mdd_mean": -37.23,
-      "mdd_worst": -40.04,
-      "sharpe_mean": 0.93,
-      "calmar_mean": 0.55,
-      "fee_drag_mean_pct": 50.03,
-      "avg_exposure_pct": 76.5,
-      "dsr": {
-        "observed_sharpe": 0.97,
-        "n_trials": 7,
-        "trial_sr_std": 0.065,
-        "expected_max_sr_null": 0.09,
-        "dsr_probability": 0.9955
-      }
-    },
-    {
-      "name": "LT3_v44_R2_RB10_Hyst15",
-      "label_zh": "v4.4 現行實盤（R² 25% + RB10 + ±1.5%遲滯）",
+      "name": "LT_v44_NoSkip",
       "cagr_mean": 19.02,
       "cagr_std": 3.2,
-      "cagr_min": 14.31,
       "mdd_mean": -33.37,
-      "mdd_worst": -37.09,
       "sharpe_mean": 0.86,
       "calmar_mean": 0.58,
-      "fee_drag_mean_pct": 39.33,
-      "avg_exposure_pct": 75.6,
       "dsr": {
         "observed_sharpe": 0.909,
-        "n_trials": 7,
-        "trial_sr_std": 0.065,
-        "expected_max_sr_null": 0.09,
-        "dsr_probability": 0.9926
+        "n_trials": 3,
+        "trial_sr_std": 0.35,
+        "expected_max_sr_null": 0.298,
+        "dsr_probability": 0.9652
       }
     },
     {
-      "name": "LT4_R2_RB10_Hyst20",
-      "label_zh": "變體A（R² 25% + RB10 + ±2.0%遲滯）",
-      "cagr_mean": 18.89,
-      "cagr_std": 2.46,
-      "cagr_min": 15.21,
-      "mdd_mean": -36.36,
-      "mdd_worst": -43.64,
-      "sharpe_mean": 0.85,
-      "calmar_mean": 0.52,
-      "fee_drag_mean_pct": 37.11,
-      "avg_exposure_pct": 74.9,
-      "dsr": {
-        "observed_sharpe": 0.897,
-        "n_trials": 7,
-        "trial_sr_std": 0.065,
-        "expected_max_sr_null": 0.09,
-        "dsr_probability": 0.9918
-      }
-    },
-    {
-      "name": "LT5_R2_RB12_Hyst15",
-      "label_zh": "變體B（R² 25% + RB12 + ±1.5%遲滯）",
-      "cagr_mean": 19.04,
-      "cagr_std": 3.26,
-      "cagr_min": 13.92,
-      "mdd_mean": -33.54,
-      "mdd_worst": -36.06,
-      "sharpe_mean": 0.86,
-      "calmar_mean": 0.57,
-      "fee_drag_mean_pct": 38.57,
-      "avg_exposure_pct": 75.6,
-      "dsr": {
-        "observed_sharpe": 0.911,
-        "n_trials": 7,
-        "trial_sr_std": 0.065,
-        "expected_max_sr_null": 0.09,
-        "dsr_probability": 0.9927
-      }
-    },
-    {
-      "name": "LT6_Skip5_R2_RB10_H15",
-      "label_zh": "變體C（剔除近5日短線反轉 + R² + RB10 + ±1.5%）",
+      "name": "LT_v45_Skip5",
       "cagr_mean": 21.34,
       "cagr_std": 2.6,
-      "cagr_min": 18.36,
       "mdd_mean": -31.33,
-      "mdd_worst": -36.09,
       "sharpe_mean": 0.95,
       "calmar_mean": 0.69,
-      "fee_drag_mean_pct": 39.34,
-      "avg_exposure_pct": 75.6,
       "dsr": {
         "observed_sharpe": 1.003,
-        "n_trials": 7,
-        "trial_sr_std": 0.065,
-        "expected_max_sr_null": 0.09,
-        "dsr_probability": 0.9966
+        "n_trials": 3,
+        "trial_sr_std": 0.35,
+        "expected_max_sr_null": 0.298,
+        "dsr_probability": 0.9818
       }
     }
-  ],
-  "long_term_cpcv_pbo": {
-    "n_blocks": 6,
-    "embargo_bars": 15,
-    "n_splits": 20,
-    "pbo": 0.2,
-    "pbo_pct": 20.0,
-    "median_logit": 1.792,
-    "mean_selected_is_sharpe": 1.086,
-    "mean_selected_oos_sharpe": 1.007,
-    "oos_neg_sharpe_pct": 0.0,
-    "winner_counts": {
-      "LT1_v40_NoBuf_NoHyst": 16,
-      "LT4_R2_RB10_Hyst20": 1,
-      "LT6_Skip5_R2_RB10_H15": 3
-    }
-  }
+  ]
 }

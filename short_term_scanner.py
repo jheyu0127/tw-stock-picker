@@ -14,6 +14,7 @@
 import datetime
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,6 @@ import ai_stock_agent as agent_mod
 import free_tw_all_picker as picker
 import kronos_scorer as kronos_mod
 import tw_calendar as twcal
-from core.config import roc_to_iso
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -45,52 +45,6 @@ US_TECH_SHOCK_PCT = -2.5         # 費半或台積電 ADR 單日跌幅達 -2.5% 
 NIGHT_GAP_WARN_PCT = 1.5         # 台指期夜盤大漲 >= +1.5% 提醒開盤防跳空追高
 DEFENSE_VOL10_PCT = 18.0         # 0050 近 10 日年化波動率 >= 18%（未達 25%）觸發兩段式防禦半倉
 HIGH_VOL10_GATE_PCT = 25.0       # 0050 近 10 日年化波動率 >= 25% 觸發高波防雷
-
-
-def _parse_roc_yyyymmdd(raw: str) -> str | None:
-    """將民國 7 碼日期轉為西元 'YYYY-MM-DD'（委派 core.config.roc_to_iso）"""
-    res = roc_to_iso(raw)
-    return res or None
-
-
-def fetch_upcoming_exdiv_map(start_date: datetime.date, end_date_str: str) -> dict[str, str]:
-    """抓取 TWSE（TWT48U_ALL）與 TPEx（tpex_exright_prepost）未來 7 交易日內除權息預告"""
-    start_str = start_date.strftime("%Y-%m-%d")
-    exdiv_map: dict[str, str] = {}
-
-    # 1. 上市 TWSE 除權息預告表
-    try:
-        rows_l = picker.fetch_json("https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL", retries=2, delay=2)
-        for r in rows_l:
-            code = str(r.get("Code", "")).strip()
-            ex_dt = _parse_roc_yyyymmdd(r.get("Date", ""))
-            if not (code and ex_dt and start_str <= ex_dt <= end_date_str):
-                continue
-            kind = str(r.get("Exdividend", "除權息")).strip() or "除權息"
-            if kind in ("息", "權", "權息"):
-                kind = f"除{kind}"
-            cash = pd.to_numeric(str(r.get("CashDividend", "")).replace(",", ""), errors="coerce")
-            cash_txt = f"({float(cash):.2f}元)" if (pd.notna(cash) and float(cash) > 0) else ""
-            exdiv_map[code] = f"📅 {ex_dt} {kind}{cash_txt}"
-    except Exception as e:
-        print(f"警告：TWSE 除權息預告表讀取失敗 -> {e}")
-
-    # 2. 上櫃 TPEx 除權息預告表
-    try:
-        rows_o = picker.fetch_json("https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost", retries=2, delay=2)
-        for r in rows_o:
-            code = str(r.get("SecuritiesCompanyCode", "")).strip()
-            ex_dt = _parse_roc_yyyymmdd(r.get("ExRrightsExDividendDate", ""))
-            if not (code and ex_dt and start_str <= ex_dt <= end_date_str):
-                continue
-            kind = str(r.get("ExRrightsExDividend", "除權息")).strip() or "除權息"
-            cash = pd.to_numeric(str(r.get("CashDividend", "")).replace(",", ""), errors="coerce")
-            cash_txt = f"({float(cash):.2f}元)" if (pd.notna(cash) and float(cash) > 0) else ""
-            exdiv_map[code] = f"📅 {ex_dt} {kind}{cash_txt}"
-    except Exception as e:
-        print(f"警告：TPEx 除權息預告表讀取失敗 -> {e}")
-
-    return exdiv_map
 
 
 def compute_night_buy_shift(overnight: dict) -> tuple[float, str]:
@@ -308,17 +262,20 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
-    print("1/5 讀取全市場真總市值、5 日投信籌碼與官方注意／處置公告...")
-    market_info = picker.load_market_data()
+    print("1/5 併發讀取全市場行情/籌碼、隔夜期貨美股、0050 閘門、集保大戶與除權息預告...")
+    with ThreadPoolExecutor(max_workers=5) as pre_pool:
+        f_market = pre_pool.submit(picker.load_market_data)
+        f_overnight = pre_pool.submit(fetch_overnight_context)
+        f_0050 = pre_pool.submit(lambda: picker.sync_0050_with_finmind(picker.fetch_ohlcv_retry("0050.TW", period="1y")))
+        f_tdcc = pre_pool.submit(picker.fetch_tdcc_major_holders)
+        f_exdiv = pre_pool.submit(picker.fetch_upcoming_exdiv_30d, 16)
+
+        market_info = f_market.result()
+        overnight = f_overnight.result()
+        df0050, source_0050 = f_0050.result()
+
     all_stocks = market_info["all_stocks"]
     latest_twse_date = market_info["latest_twse_date"]
-
-    print("2/5 讀取台指期全（日盤＋夜盤）、費城半導體（^SOX）、台積電 ADR（TSM）與 VIX...")
-    overnight = fetch_overnight_context()
-
-    print("3/5 檢查 0050 短線風險閘門（含 FinMind 最新交易日補齊）...")
-    df0050 = picker.fetch_ohlcv_retry("0050.TW", period="1y")
-    df0050, source_0050 = picker.sync_0050_with_finmind(df0050)
     c0 = df0050["Close"]
     p0 = float(c0.iloc[-1])
     ma20_0 = float(c0.tail(20).mean())
@@ -398,7 +355,7 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
 
     print(f"4/5 正在高速掃描真市值前 {len(pool)} 大龍頭股之 v4.0 風險調整 Skip-5 品質動能訊號（W2 強勢五日淺回檔／M2 風險調整品質動能）...")
     ticker_map = {r["Code"]: f"{r['Code']}{r['Suffix']}" for _, r in pool.iterrows()}
-    ohlcv_map = picker.fetch_ohlcv_batch(list(ticker_map.values()), period="1y", max_workers=8)
+    ohlcv_map = picker.fetch_ohlcv_batch(list(ticker_map.values()), period="1y", max_workers=16)
 
     night_shift, night_shift_label = compute_night_buy_shift(overnight)
     returns_map: dict[str, pd.Series] = {}
@@ -613,15 +570,20 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
     rollover_top10_codes: list[str] = []
 
     if signals:
-        print(f"5/5 初篩出 {len(signals)} 檔候選訊號（已排除土洋對作 {skipped_foreign_dump} 檔），正在對前 28 檔執行 Kronos-mini 7 日 AI 推論、當沖/借券雙防雷、TDCC 大戶表、融資檢核與新聞比對以穩定補滿 {MAX_PICKS} 檔...")
-        # 對初篩前 28 檔執行輕量 Kronos-mini 7 日推論、FinMind 融資/當沖/借券體檢與 TDCC 免費大戶表（確保雙防雷與相關係數去重後穩定補滿 4 檔）
-        top_for_eval = signals[:28]
+        # 精簡查詢前 18 檔（4.5x 滿編安全餘裕），併發執行 Kronos AI 與 FinMind 籌碼體檢，並複用背景預抓之 TDCC／除權息表
+        top_for_eval = signals[:18]
+        print(f"5/5 初篩出 {len(signals)} 檔候選訊號（已排除土洋對作 {skipped_foreign_dump} 檔），併發對前 {len(top_for_eval)} 檔執行 AI、雙防雷與大戶檢核...")
         top_codes = [s["代號"] for s in top_for_eval]
         kronos_input = {s["代號"]: cand_ohlcv_map[s["代號"]] for s in top_for_eval if s["代號"] in cand_ohlcv_map}
-        kronos_map, kronos_status = kronos_mod.score_short_term_candidates(kronos_input, lookback=120, pred_len=HOLD_TRADING_DAYS, sample_count=5)
-        st_chips_map = picker.audit_short_term_chips_finmind(top_codes, cand_ohlcv_map)
-        tdcc_map, tdcc_date = picker.fetch_tdcc_major_holders()
-        exdiv_map = fetch_upcoming_exdiv_map(today_tw, deadline_str)
+        with ThreadPoolExecutor(max_workers=2) as eval_pool:
+            f_kronos = eval_pool.submit(
+                kronos_mod.score_short_term_candidates, kronos_input, 120, HOLD_TRADING_DAYS, 5
+            )
+            f_chips = eval_pool.submit(picker.audit_short_term_chips_finmind, top_codes, cand_ohlcv_map)
+            kronos_map, kronos_status = f_kronos.result()
+            st_chips_map = f_chips.result()
+        tdcc_map, tdcc_date = f_tdcc.result()
+        exdiv_map = f_exdiv.result()
 
         for s in top_for_eval:
             km = kronos_map.get(s["代號"])
@@ -736,10 +698,18 @@ def run_short_term_scanner(output_dir: str = ".") -> dict:
             mg_chg = s.get("_mg_chg", np.nan)
             s["10日融資(%)"] = round(float(mg_chg), 1) if pd.notna(mg_chg) else "—"
             s["時間停損日"] = deadline_str
-            raw_news = agent_mod.fetch_google_news_rss(s["代號"], s["名稱"], limit=6, days=7)
-            rel_news = filter_relevant_news(s["代號"], s["名稱"], raw_news)
-            s["近7日新聞"] = "；".join([f"({n['date']}) {n['title']}" for n in rel_news]) if rel_news else "近 7 日無顯著焦點新聞"
             final_picks.append(s)
+
+        # 併發抓取最終入選 Top 4 之近 7 日新聞
+        if final_picks:
+            def _fetch_news_for(item: dict) -> str:
+                raw_news = agent_mod.fetch_google_news_rss(item["代號"], item["名稱"], limit=6, days=7)
+                rel_news = filter_relevant_news(item["代號"], item["名稱"], raw_news)
+                return "；".join([f"({n['date']}) {n['title']}" for n in rel_news]) if rel_news else "近 7 日無顯著焦點新聞"
+
+            with ThreadPoolExecutor(max_workers=len(final_picks)) as news_pool:
+                for item, news_txt in zip(final_picks, news_pool.map(_fetch_news_for, final_picks)):
+                    item["近7日新聞"] = news_txt
 
         # 資金總額上限正規化：防止 Kronos 1.25x 加權使 4 檔合計超出可用總資金（active_budget * MAX_PICKS）
         max_total_cap = active_budget * MAX_PICKS

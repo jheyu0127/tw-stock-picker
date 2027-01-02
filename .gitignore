@@ -32,6 +32,8 @@ short_term_exit_report.html
 short_term_exit_summary.json
 short_term_perf_summary.csv
 short_term_perf_summary.json
+etf_tracker_report.html
+etf_tracker_summary.json
 kronos_eval_*.json
 kronos_eval_*.csv
 upgrade_summary_email.html

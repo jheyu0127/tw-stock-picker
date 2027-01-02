@@ -13,6 +13,8 @@ v5.0 去過度擬合核心升級（修復舊版回測 5 大失真）：
 
 import datetime
 import json
+import os
+import pickle
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -23,6 +25,7 @@ import numpy as np
 import pandas as pd
 
 import free_tw_all_picker as picker
+from core.http import FM_SESSION
 from core.validation import sanitize_corporate_action_splits
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -261,6 +264,106 @@ def compute_rolling_r2_60(log_close_df: pd.DataFrame) -> pd.DataFrame:
             r2 = np.where((ss_y > 1e-12) & (cov_xy > 0), (cov_xy ** 2) / (ss_x * ss_y), 0.0)
         out[i, valid] = np.clip(r2, 0.0, 1.0)
     return pd.DataFrame(out, index=log_close_df.index, columns=log_close_df.columns)
+
+
+def fetch_or_load_monthly_revenue(
+    tickers: list[str], cal: pd.DatetimeIndex, refresh: bool = False
+) -> pd.DataFrame:
+    """下載（或增量補齊）FinMind 歷史月營收，並以嚴格「次月 12 日收盤可見」轉換為日頻 RevSustained 矩陣。"""
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    raw_store_path = CACHE_DIR / "finmind_month_rev_raw_dict.pkl"
+    raw_dict: dict[str, list[dict]] = {}
+    if not refresh and raw_store_path.exists():
+        try:
+            with open(raw_store_path, "rb") as f:
+                raw_dict = pickle.load(f)
+        except Exception:
+            raw_dict = {}
+
+    picker.load_dotenv_file()
+    token = os.environ.get("FINMIND_TOKEN", "").strip()
+    code_to_tks: dict[str, list[str]] = {}
+    for tk in tickers:
+        if tk != "0050.TW":
+            code_to_tks.setdefault(tk.split(".")[0], []).append(tk)
+
+    missing_codes = [c for c in code_to_tks if c not in raw_dict]
+    if missing_codes and token:
+        headers = {"Authorization": f"Bearer {token}"}
+
+        def _fetch_one(code: str) -> tuple[str, list[dict] | None]:
+            params = {"dataset": "TaiwanStockMonthRevenue", "data_id": code, "start_date": "2015-01-01"}
+            for att in range(3):
+                try:
+                    r = FM_SESSION.get(picker.FINMIND_API_URL, headers=headers, params=params, timeout=20)
+                    if r.status_code == 200:
+                        j = r.json()
+                        if j.get("msg") == "success":
+                            return code, j.get("data") or []
+                    elif r.status_code == 402:
+                        return code, None
+                except Exception:
+                    pass
+                time.sleep(0.4 * (att + 1))
+            return code, []
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for fut in as_completed([pool.submit(_fetch_one, c) for c in missing_codes]):
+                c, rows = fut.result()
+                if rows is not None:
+                    raw_dict[c] = rows
+        with open(raw_store_path, "wb") as f:
+            pickle.dump(raw_dict, f)
+
+    rev_panel = pd.DataFrame(np.nan, index=cal, columns=tickers, dtype=float)
+    for code, tk_list in code_to_tks.items():
+        rows = raw_dict.get(code)
+        if not rows:
+            continue
+        ym_rev: dict[tuple[int, int], float] = {}
+        ym_avail: dict[tuple[int, int], pd.Timestamp] = {}
+        for r in rows:
+            try:
+                y, m, val = int(r["revenue_year"]), int(r["revenue_month"]), float(r["revenue"])
+            except Exception:
+                continue
+            if not (1 <= m <= 12 and val >= 0):
+                continue
+            ym_rev[(y, m)] = val
+            ny, nm = (y + 1, 1) if m == 12 else (y, m + 1)
+            statutory_dt = pd.Timestamp(year=ny, month=nm, day=12)
+            ct_raw = str(r.get("create_time") or "").strip()
+            if len(ct_raw) >= 10:
+                try:
+                    ct_dt = pd.Timestamp(ct_raw[:10])
+                    if statutory_dt < ct_dt <= (statutory_dt + pd.Timedelta(days=20)):
+                        statutory_dt = ct_dt
+                except Exception:
+                    pass
+            ym_avail[(y, m)] = statutory_dt
+
+        events: list[tuple[pd.Timestamp, float]] = []
+        for (y, m), cur_v in sorted(ym_rev.items()):
+            prev_v = ym_rev.get((y - 1, m))
+            if prev_v is None or prev_v <= 0:
+                continue
+            rev_yoy = (cur_v / prev_v - 1.0) * 100.0
+            cur_ytd = [ym_rev.get((y, k)) for k in range(1, m + 1)]
+            prev_ytd = [ym_rev.get((y - 1, k)) for k in range(1, m + 1)]
+            if all(v is not None for v in cur_ytd) and all(v is not None for v in prev_ytd) and sum(prev_ytd) > 0:
+                sustained = 0.60 * rev_yoy + 0.40 * ((sum(cur_ytd) / sum(prev_ytd) - 1.0) * 100.0)
+            else:
+                sustained = rev_yoy
+            events.append((ym_avail[(y, m)], float(sustained)))
+
+        if not events:
+            continue
+        ev_df = pd.DataFrame(events, columns=["dt", "val"]).drop_duplicates(subset=["dt"], keep="last").set_index("dt").sort_index()
+        union_idx = cal.union(ev_df.index).sort_values()
+        s_aligned = ev_df["val"].reindex(union_idx).ffill(limit=45).reindex(cal)
+        for tk in tk_list:
+            rev_panel[tk] = s_aligned
+    return rev_panel
 
 
 def precompute_ledger_indicators(

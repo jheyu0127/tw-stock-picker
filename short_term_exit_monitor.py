@@ -21,6 +21,7 @@ import glob
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -49,28 +50,37 @@ STOCK_TAX = 0.003
 
 
 def fetch_latest_official_closes() -> dict[str, tuple[float, str, str]]:
-    """一次取得上市（TWSE MI_INDEX 即時優先）與上櫃（TPEx）官方收盤價對照表 {code: (close, market, date_str)}"""
+    """併發取得上市（TWSE MI_INDEX 優先）與上櫃（TPEx）官方收盤價對照表 {code: (close, market, date_str)}"""
     prices: dict[str, tuple[float, str, str]] = {}
-    try:
-        twse_df, twse_dt, _ = picker.fetch_twse_latest_daily_quotes()
-        for _, r in twse_df.iterrows():
-            code = str(r.get("Code", "")).strip()
-            px = float(r.get("Close", 0.0))
-            if code and np.isfinite(px) and px > 0:
-                prices[code] = (px, "上市", twse_dt)
-    except Exception as e:
-        print(f"警告：TWSE 最新收盤價取得失敗 -> {e}")
 
-    try:
-        rows_o = picker.fetch_json("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", retries=2, delay=2)
-        for r in rows_o:
-            code = str(r.get("SecuritiesCompanyCode") or r.get("Code") or "").strip()
-            px = pd.to_numeric(str(r.get("Close") or r.get("ClosingPrice") or "").replace(",", ""), errors="coerce")
-            dt_s = _roc_to_iso(r.get("Date", ""))
-            if code and pd.notna(px) and float(px) > 0:
-                prices[code] = (float(px), "上櫃", dt_s)
-    except Exception as e:
-        print(f"警告：TPEx 最新收盤價取得失敗 -> {e}")
+    def _get_twse():
+        return picker.fetch_twse_latest_daily_quotes()
+
+    def _get_tpex():
+        return picker.fetch_json("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", retries=2, delay=1.0)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_twse = pool.submit(_get_twse)
+        f_tpex = pool.submit(_get_tpex)
+        try:
+            twse_df, twse_dt, _ = f_twse.result()
+            for _, r in twse_df.iterrows():
+                code = str(r.get("Code", "")).strip()
+                px = float(r.get("Close", 0.0))
+                if code and np.isfinite(px) and px > 0:
+                    prices[code] = (px, "上市", twse_dt)
+        except Exception as e:
+            print(f"警告：TWSE 最新收盤價取得失敗 -> {e}")
+
+        try:
+            for r in f_tpex.result():
+                code = str(r.get("SecuritiesCompanyCode") or r.get("Code") or "").strip()
+                px = pd.to_numeric(str(r.get("Close") or r.get("ClosingPrice") or "").replace(",", ""), errors="coerce")
+                dt_s = _roc_to_iso(r.get("Date", ""))
+                if code and pd.notna(px) and float(px) > 0:
+                    prices[code] = (float(px), "上櫃", dt_s)
+        except Exception as e:
+            print(f"警告：TPEx 最新收盤價取得失敗 -> {e}")
 
     return prices
 
@@ -639,12 +649,12 @@ def run_exit_monitor() -> dict:
     if not twcal.is_tw_trading_day(today_tw):
         print(f"今日（{today_str}）為台灣股市休市日，仍可執行靜態檢視。")
 
-    print("1/2 正在讀取最新官方收盤價並檢核 short_term_holdings.csv 持股...")
-    official_prices = fetch_latest_official_closes()
-    records, has_urgent = monitor_active_holdings(HOLDINGS_FILE, official_prices, today_tw)
-
-    print("2/2 正在掃描 history_short/ 歷史短線訊號對帳...")
-    perf = track_short_history_performance(HISTORY_SHORT_DIR)
+    print("1/2 併發讀取官方收盤價、檢核持股與掃描 history_short/ 歷史短線訊號對帳...")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_perf = pool.submit(track_short_history_performance, HISTORY_SHORT_DIR)
+        official_prices = fetch_latest_official_closes()
+        records, has_urgent = monitor_active_holdings(HOLDINGS_FILE, official_prices, today_tw)
+        perf = f_perf.result()
 
     html_doc = render_exit_report_html(records, perf, today_str, run_ts, has_urgent)
     (BASE_DIR / "short_term_exit_report.html").write_text(html_doc, encoding="utf-8")

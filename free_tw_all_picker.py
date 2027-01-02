@@ -36,7 +36,7 @@ MAX_BIAS_60 = 0.35               # 避開末升段過熱：60 日乖離率上限
 MAX_PAIR_CORR = 0.75             # 族群分散：60 日日報酬相關係數上限
 DISASTER_SL_PCT = 0.20           # 極端黑天鵝災難底線參考（非盤中緊停損）
 TRUST_LOOKBACK_DAYS = 5          # v4.1：投信籌碼採近 5 個交易日累計，供報表透明展示與極端融資保護豁免
-YF_MAX_WORKERS = 6               # Yahoo 報價併發抓取執行緒數
+YF_MAX_WORKERS = 16              # Yahoo 報價併發抓取執行緒數（搭配 32 連線池加速下載）
 
 # v4.4：FinMind 深度品質與極端融資失控保護（放寬一般多頭融資門檻，消除月頻過度剔除之 -3.03% 拖累）
 FINMIND_API_URL = "https://api.finmindtrade.com/api/v4/data"
@@ -51,19 +51,19 @@ WEIGHTS = {
     "trust": 0.00,               # 投信近 5 日買超改為報表參考與融資豁免依據，不再線性加權追高作帳股
 }
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-}
-
-from core.config import load_dotenv_file as _core_load_dotenv_file
+from core.config import (
+    DEFAULT_HTTP_HEADERS as HEADERS,
+    load_dotenv_file as _core_load_dotenv_file,
+    roc_to_iso as _roc_to_iso_date,
+)
+from core.http import (
+    FM_SESSION as _FM_SESSION,
+    YF_SESSION as _YF_SESSION,
+    fetch_json,
+    fetch_text,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
-
-_YF_SESSION = requests.Session()
-_YF_SESSION.headers.update(HEADERS)
-
-_FM_SESSION = requests.Session()
-_FM_SESSION.headers.update(HEADERS)
 
 
 def load_dotenv_file(env_path: Path | None = None) -> None:
@@ -72,24 +72,8 @@ def load_dotenv_file(env_path: Path | None = None) -> None:
 
 
 # ==========================================
-# 2. 通用工具函式（含連線重試、Yahoo v8、FinMind 與台股檔位計算）
+# 2. 通用工具函式（Yahoo v8、FinMind 與台股檔位計算）
 # ==========================================
-def fetch_json(url: str, retries: int = 3, delay: int = 3):
-    """帶自動重試機制的 JSON 抓取工具"""
-    last_err = None
-    for attempt in range(1, retries + 1):
-        try:
-            resp = requests.get(url, headers=HEADERS, timeout=25)
-            resp.raise_for_status()
-            return resp.json()
-        except (requests.RequestException, ValueError) as e:
-            last_err = e
-            print(f"  [重試 {attempt}/{retries}] 抓取失敗：{url} -> {e}")
-            if attempt < retries:
-                time.sleep(delay)
-    raise last_err
-
-
 def fetch_finmind_dataset(dataset: str, data_id: str, start_date: str, retries: int = 2) -> list[dict]:
     """透過 FinMind v4 REST API 抓取單一標的資料集（自動帶入 FINMIND_TOKEN）"""
     token = os.environ.get("FINMIND_TOKEN", "").strip()
@@ -476,46 +460,28 @@ def calc_suggested_sell_zone(
 # 3. 免費官方資料：真總市值（股本／面額）、近 5 日投信籌碼、注意／處置股
 # ==========================================
 def fetch_issued_shares_table() -> pd.DataFrame:
-    """從 TWSE/TPEx 官方基本資料取得實收資本額與每股面額，計算全市場總發行股數"""
+    """併發從 TWSE/TPEx 官方基本資料取得實收資本額與每股面額，計算全市場總發行股數"""
+    specs = [
+        ("https://openapi.twse.com.tw/v1/opendata/t187ap03_L", ["公司代號"], ["實收資本額"], ["普通股每股面額"], "上市"),
+        ("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O", ["SecuritiesCompanyCode", "公司代號", "Code"], ["Paidin.Capital.NTDollars", "實收資本額"], ["普通股每股面額", "ParValue"], "上櫃"),
+    ]
     frames = []
-    try:
-        twse_basic = pd.DataFrame(fetch_json("https://openapi.twse.com.tw/v1/opendata/t187ap03_L"))
-        if not twse_basic.empty:
-            c_col = find_col(twse_basic, ["公司代號"])
-            cap_col = find_col(twse_basic, ["實收資本額"])
-            par_col = find_col_optional(twse_basic, ["普通股每股面額"])
-            par_vals = twse_basic[par_col].apply(parse_par_value) if par_col else pd.Series(10.0, index=twse_basic.index)
-            paid_in = to_num(twse_basic[cap_col])
-            frames.append(
-                pd.DataFrame(
-                    {
-                        "Code": twse_basic[c_col].astype(str).str.strip(),
-                        "SharesIssued": paid_in / par_vals,
-                    }
-                ).dropna(subset=["SharesIssued"])
-            )
-    except Exception as e:
-        print(f"警告：上市股本資料取得失敗 -> {e}")
-
-    try:
-        tpex_basic = pd.DataFrame(fetch_json("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"))
-        if not tpex_basic.empty:
-            c_col = find_col(tpex_basic, ["SecuritiesCompanyCode", "公司代號", "Code"])
-            cap_col = find_col(tpex_basic, ["Paidin.Capital.NTDollars", "實收資本額"])
-            par_col = find_col_optional(tpex_basic, ["普通股每股面額", "ParValue"])
-            par_vals = tpex_basic[par_col].apply(parse_par_value) if par_col else pd.Series(10.0, index=tpex_basic.index)
-            paid_in = to_num(tpex_basic[cap_col])
-            frames.append(
-                pd.DataFrame(
-                    {
-                        "Code": tpex_basic[c_col].astype(str).str.strip(),
-                        "SharesIssued": paid_in / par_vals,
-                    }
-                ).dropna(subset=["SharesIssued"])
-            )
-    except Exception as e:
-        print(f"警告：上櫃股本資料取得失敗 -> {e}")
-
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = {pool.submit(fetch_json, url): (ck, capk, park, lbl) for url, ck, capk, park, lbl in specs}
+        for fut in as_completed(futs):
+            ck, capk, park, lbl = futs[fut]
+            try:
+                df_b = pd.DataFrame(fut.result())
+                if df_b.empty:
+                    continue
+                c_col, cap_col = find_col(df_b, ck), find_col(df_b, capk)
+                par_col = find_col_optional(df_b, park)
+                par_vals = df_b[par_col].apply(parse_par_value) if par_col else pd.Series(10.0, index=df_b.index)
+                frames.append(
+                    pd.DataFrame({"Code": df_b[c_col].astype(str).str.strip(), "SharesIssued": to_num(df_b[cap_col]) / par_vals}).dropna(subset=["SharesIssued"])
+                )
+            except Exception as e:
+                print(f"警告：{lbl}股本資料取得失敗 -> {e}")
     if not frames:
         return pd.DataFrame(columns=["Code", "SharesIssued"])
     out = pd.concat(frames, ignore_index=True).drop_duplicates(subset=["Code"])
@@ -523,7 +489,7 @@ def fetch_issued_shares_table() -> pd.DataFrame:
 
 
 def fetch_exchange_alerts() -> tuple[set[str], set[str]]:
-    """抓取 TWSE 與 TPEx 官方最新「注意股」與「處置股」代號集合"""
+    """併發抓取 TWSE 與 TPEx 官方最新「注意股」與「處置股」代號集合"""
     notice_codes: set[str] = set()
     punish_codes: set[str] = set()
     endpoints = [
@@ -532,22 +498,41 @@ def fetch_exchange_alerts() -> tuple[set[str], set[str]]:
         ("https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_information", ["SecuritiesCompanyCode", "Code"], notice_codes),
         ("https://www.tpex.org.tw/openapi/v1/tpex_disposal_information", ["SecuritiesCompanyCode", "Code"], punish_codes),
     ]
-    for url, code_keys, target_set in endpoints:
-        try:
-            rows = fetch_json(url, retries=2, delay=2)
-            if isinstance(rows, list):
-                for item in rows:
-                    for ck in code_keys:
-                        if item.get(ck):
-                            target_set.add(str(item[ck]).strip())
-                            break
-        except Exception:
-            continue
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {pool.submit(fetch_json, url, 2, 1.0): (cks, target) for url, cks, target in endpoints}
+        for fut in as_completed(futs):
+            cks, target = futs[fut]
+            try:
+                rows = fut.result()
+                if isinstance(rows, list):
+                    for item in rows:
+                        for ck in cks:
+                            if item.get(ck):
+                                target.add(str(item[ck]).strip())
+                                break
+            except Exception:
+                continue
     return notice_codes, punish_codes
 
 
+def _aggregate_chip_frames(daily_frames: list[pd.DataFrame]) -> pd.DataFrame:
+    """共用：將多日三大法人 DataFrame 聚合為單日與 5 日累計買賣超與投信買超天數。"""
+    latest_df = daily_frames[0].copy()
+    stacked = pd.concat(daily_frames, ignore_index=True)
+    agg = stacked.groupby("Code", as_index=False).agg(
+        TrustNet5D=("TrustNet", "sum"),
+        TrustBuyDays5D=("TrustNet", lambda s: int((s > 0).sum())),
+        ForeignNet5D=("ForeignNet", "sum"),
+    )
+    out = latest_df.merge(agg, on="Code", how="outer")
+    for col in ("TrustNet", "ForeignNet", "TrustNet5D", "ForeignNet5D"):
+        out[col] = out[col].fillna(0.0)
+    out["TrustBuyDays5D"] = out["TrustBuyDays5D"].fillna(0).astype(int)
+    return out
+
+
 def fetch_twse_multiday_chips(lookback_days: int = TRUST_LOOKBACK_DAYS) -> tuple[pd.DataFrame, list[str]]:
-    """抓取上市（TWSE T86）近 N 個交易日之累計投信與外資買賣超股數，並回傳有效交易日列表（YYYYMMDD）"""
+    """併發抓取上市（TWSE T86）近 N 個交易日累計投信與外資買賣超股數"""
     empty_df = pd.DataFrame(columns=["Code", "TrustNet", "TrustNet5D", "TrustBuyDays5D", "ForeignNet", "ForeignNet5D"])
     try:
         latest_raw = fetch_json("https://www.twse.com.tw/rwd/zh/fund/T86?response=json&selectType=ALLBUT0999")
@@ -575,91 +560,82 @@ def fetch_twse_multiday_chips(lookback_days: int = TRUST_LOOKBACK_DAYS) -> tuple
             }
         ).drop_duplicates(subset=["Code"])
 
-    daily_frames: list[tuple[str, pd.DataFrame]] = [(latest_date_str, parse_t86(latest_raw))]
     anchor_dt = datetime.datetime.strptime(latest_date_str, "%Y%m%d").date()
+    cand_ymds: list[str] = []
+    try:
+        import tw_calendar as twcal
 
-    for offset in range(1, 15):
-        if len(daily_frames) >= lookback_days:
-            break
-        cand_dt = anchor_dt - datetime.timedelta(days=offset)
-        if cand_dt.weekday() >= 5:
-            continue
-        ymd = cand_dt.strftime("%Y%m%d")
-        try:
-            raw_d = fetch_json(
-                f"https://www.twse.com.tw/rwd/zh/fund/T86?response=json&date={ymd}&selectType=ALLBUT0999",
-                retries=2,
-                delay=2,
-            )
-            if isinstance(raw_d, dict) and raw_d.get("stat") == "OK" and raw_d.get("data") and raw_d.get("fields"):
-                daily_frames.append((ymd, parse_t86(raw_d)))
-        except Exception:
-            continue
-        time.sleep(0.25)
+        cur_d = anchor_dt
+        while len(cand_ymds) < max(0, lookback_days - 1):
+            cur_d -= datetime.timedelta(days=1)
+            if twcal.is_tw_trading_day(cur_d):
+                cand_ymds.append(cur_d.strftime("%Y%m%d"))
+    except Exception:
+        for off in range(1, 12):
+            if len(cand_ymds) >= max(0, lookback_days - 1):
+                break
+            d = anchor_dt - datetime.timedelta(days=off)
+            if d.weekday() < 5:
+                cand_ymds.append(d.strftime("%Y%m%d"))
 
-    valid_dates = [d for d, _ in daily_frames]
-    latest_df = daily_frames[0][1].copy()
-    stacked = pd.concat([df for _, df in daily_frames], ignore_index=True)
-    agg = stacked.groupby("Code", as_index=False).agg(
-        TrustNet5D=("TrustNet", "sum"),
-        TrustBuyDays5D=("TrustNet", lambda s: int((s > 0).sum())),
-        ForeignNet5D=("ForeignNet", "sum"),
-    )
-    out = latest_df.merge(agg, on="Code", how="outer")
-    out["TrustNet"] = out["TrustNet"].fillna(0.0)
-    out["ForeignNet"] = out["ForeignNet"].fillna(0.0)
-    out["TrustNet5D"] = out["TrustNet5D"].fillna(0.0)
-    out["ForeignNet5D"] = out["ForeignNet5D"].fillna(0.0)
-    out["TrustBuyDays5D"] = out["TrustBuyDays5D"].fillna(0).astype(int)
-    return out, valid_dates
+    fetched_map: dict[str, pd.DataFrame] = {latest_date_str: parse_t86(latest_raw)}
+    if cand_ymds:
+        def _fetch_one_t86(ymd: str) -> tuple[str, pd.DataFrame | None]:
+            try:
+                raw_d = fetch_json(
+                    f"https://www.twse.com.tw/rwd/zh/fund/T86?response=json&date={ymd}&selectType=ALLBUT0999",
+                    retries=2,
+                    delay=1.0,
+                )
+                if isinstance(raw_d, dict) and raw_d.get("stat") == "OK" and raw_d.get("data") and raw_d.get("fields"):
+                    return ymd, parse_t86(raw_d)
+            except Exception:
+                pass
+            return ymd, None
+
+        with ThreadPoolExecutor(max_workers=min(4, len(cand_ymds))) as pool:
+            for ymd, df_d in pool.map(_fetch_one_t86, cand_ymds):
+                if df_d is not None:
+                    fetched_map[ymd] = df_d
+
+    valid_dates = sorted(fetched_map.keys(), reverse=True)[:lookback_days]
+    return _aggregate_chip_frames([fetched_map[d] for d in valid_dates]), valid_dates
 
 
 def fetch_tpex_multiday_chips(valid_dates_ymd: list[str], tpex_base: str) -> pd.DataFrame:
-    """抓取上櫃（TPEx）近 N 個交易日累計投信與外資買賣超股數；失敗時降級為 OpenAPI 單日"""
+    """併發抓取上櫃（TPEx）近 N 個交易日累計投信與外資買賣超股數；失敗時降級為 OpenAPI 單日"""
     empty_df = pd.DataFrame(columns=["Code", "TrustNet", "TrustNet5D", "TrustBuyDays5D", "ForeignNet", "ForeignNet5D"])
-    daily_frames: list[pd.DataFrame] = []
 
-    for ymd in valid_dates_ymd:
+    def _fetch_one_tpex(ymd: str) -> pd.DataFrame | None:
         date_slash = f"{ymd[:4]}/{ymd[4:6]}/{ymd[6:8]}"
         url = f"https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={date_slash}&response=json"
         try:
-            raw = fetch_json(url, retries=2, delay=2)
+            raw = fetch_json(url, retries=2, delay=1.0)
             tables = raw.get("tables") if isinstance(raw, dict) else None
             if tables and tables[0].get("data"):
-                rows = tables[0]["data"]
                 parsed = [
-                    {
-                        "Code": str(r[0]).strip(),
-                        "ForeignNet": r[4],
-                        "TrustNet": r[13],
-                    }
-                    for r in rows
+                    {"Code": str(r[0]).strip(), "ForeignNet": r[4], "TrustNet": r[13]}
+                    for r in tables[0]["data"]
                     if len(r) >= 14
                 ]
                 if parsed:
                     df_d = pd.DataFrame(parsed)
                     df_d["ForeignNet"] = to_num(df_d["ForeignNet"]).fillna(0.0)
                     df_d["TrustNet"] = to_num(df_d["TrustNet"]).fillna(0.0)
-                    daily_frames.append(df_d.drop_duplicates(subset=["Code"]))
+                    return df_d.drop_duplicates(subset=["Code"])
         except Exception:
-            continue
-        time.sleep(0.25)
+            pass
+        return None
+
+    daily_frames: list[pd.DataFrame] = []
+    if valid_dates_ymd:
+        with ThreadPoolExecutor(max_workers=min(4, len(valid_dates_ymd))) as pool:
+            for res in pool.map(_fetch_one_tpex, valid_dates_ymd):
+                if res is not None:
+                    daily_frames.append(res)
 
     if daily_frames:
-        latest_df = daily_frames[0].copy()
-        stacked = pd.concat(daily_frames, ignore_index=True)
-        agg = stacked.groupby("Code", as_index=False).agg(
-            TrustNet5D=("TrustNet", "sum"),
-            TrustBuyDays5D=("TrustNet", lambda s: int((s > 0).sum())),
-            ForeignNet5D=("ForeignNet", "sum"),
-        )
-        out = latest_df.merge(agg, on="Code", how="outer")
-        out["TrustNet"] = out["TrustNet"].fillna(0.0)
-        out["ForeignNet"] = out["ForeignNet"].fillna(0.0)
-        out["TrustNet5D"] = out["TrustNet5D"].fillna(0.0)
-        out["ForeignNet5D"] = out["ForeignNet5D"].fillna(0.0)
-        out["TrustBuyDays5D"] = out["TrustBuyDays5D"].fillna(0).astype(int)
-        return out
+        return _aggregate_chip_frames(daily_frames)
 
     try:
         df_tc = pd.DataFrame(fetch_json(f"{tpex_base}/tpex_3insti_daily_trading"))
@@ -798,11 +774,11 @@ def audit_single_stock_finmind(code: str) -> dict:
 
 
 def audit_candidates_with_finmind(codes: list[str]) -> pd.DataFrame:
-    """併發對排名前段候選股執行 FinMind 財報、現金流與融資深度體檢"""
+    """高併發對排名前段候選股執行 FinMind 財報、現金流與融資深度體檢"""
     if not codes:
         return pd.DataFrame(columns=["Code"])
     results = []
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         futs = {pool.submit(audit_single_stock_finmind, c): c for c in codes}
         for fut in as_completed(futs):
             try:
@@ -813,17 +789,16 @@ def audit_candidates_with_finmind(codes: list[str]) -> pd.DataFrame:
 
 
 def fetch_tdcc_major_holders() -> tuple[dict[str, dict[str, float]], str]:
-    """透過集保結算所（TDCC）官方免費 OpenData 取得全市場最新 400 張／1,000 張大戶持股比例"""
+    """透過集保結算所（TDCC）官方免費 OpenData 取得全市場最新 400 張／1,000 張大戶持股比例（含 15 分鐘快取）"""
     import csv
     import io
 
     url = "https://opendata.tdcc.com.tw/getOD.ashx?id=1-5"
     try:
-        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
-        if resp.status_code != 200 or not resp.text:
+        raw_text = fetch_text(url, timeout=20.0, encoding="utf-8-sig")
+        if not raw_text:
             return {}, ""
-        resp.encoding = "utf-8-sig"
-        reader = csv.reader(io.StringIO(resp.text))
+        reader = csv.reader(io.StringIO(raw_text))
         _header = next(reader, None)
 
         holder_map: dict[str, dict[str, float]] = {}
@@ -932,11 +907,11 @@ def audit_short_term_chips_finmind(
     codes: list[str],
     ohlcv_map: dict[str, pd.DataFrame],
 ) -> dict[str, dict]:
-    """併發查詢短線前段候選股之當沖比與借券費率（<= 20 檔約 40 次免費請求）"""
+    """高併發查詢短線前段候選股之當沖比與借券費率"""
     if not codes:
         return {}
     out_map: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         futs = {pool.submit(_audit_single_short_chips_finmind, c, ohlcv_map.get(c)): c for c in codes}
         for fut in as_completed(futs):
             try:
@@ -945,17 +920,6 @@ def audit_short_term_chips_finmind(
             except Exception:
                 continue
     return out_map
-
-
-def _roc_to_iso_date(raw: str) -> str:
-    """將民國 6～7 碼日期（如 '1151223'）轉為 'YYYY-MM-DD'"""
-    s = re.sub(r"\D", "", str(raw or "").strip())
-    if len(s) not in (6, 7):
-        return ""
-    try:
-        return datetime.date(int(s[:-4]) + 1911, int(s[-4:-2]), int(s[-2:])).strftime("%Y-%m-%d")
-    except Exception:
-        return ""
 
 
 def fetch_twse_latest_daily_quotes() -> tuple[pd.DataFrame, str, str]:
@@ -1049,114 +1013,116 @@ def fetch_twse_latest_daily_quotes() -> tuple[pd.DataFrame, str, str]:
 # 5. 讀取上市（TWSE）與上櫃（TPEx）全市場資料
 # ==========================================
 def load_market_data() -> dict:
-    """整合上市與上櫃全市場價量、真總市值、估值、營收、近 5 日投信籌碼與官方警示"""
-    print("1/5 正在讀取上市（TWSE）全市場即時收盤行情（MI_INDEX 優先）、真總市值、估值、營收與近 5 日投信資料...")
+    """高併發整合上市與上櫃全市場價量、真總市值、估值、營收、近 5 日投信籌碼與官方警示"""
+    print("1/5 正在併發讀取上市（TWSE）與上櫃（TPEx）全市場行情、估值、營收、5 日籌碼、股本與官方警示...")
     twse_base = "https://openapi.twse.com.tw/v1"
-
-    twse_q, twse_quote_date, twse_quote_src = fetch_twse_latest_daily_quotes()
-    df_twse_v = pd.DataFrame(fetch_json(f"{twse_base}/exchangeReport/BWIBBU_ALL"))
-    df_twse_r = pd.DataFrame(fetch_json(f"{twse_base}/opendata/t187ap05_L"))
-
-    twse_p = twse_q.copy()
-    twse_p["Market"] = "上市"
-    twse_p["Suffix"] = ".TW"
-    twse_p = twse_p[twse_p["Code"].str.fullmatch(r"\d{4}", na=False)]
-    twse_p["TradeValue"] = twse_p["TradeValue"].fillna(twse_p["Close"] * twse_p["TradeVolume"])
-
-    twse_v = pd.DataFrame(
-        {
-            "Code": df_twse_v["Code"].astype(str).str.strip(),
-            "PEratio": to_num(df_twse_v["PEratio"]),
-            "DividendYield": to_num(df_twse_v["DividendYield"]),
-        }
-    ).drop_duplicates(subset=["Code"])
-
-    cum_col_l = find_col_optional(df_twse_r, ["累計營業收入-前期比較增減(%)"])
-    twse_r = pd.DataFrame(
-        {
-            "Code": df_twse_r[find_col(df_twse_r, ["公司代號", "SecuritiesCompanyCode"])].astype(str).str.strip(),
-            "RevYoY": to_num(df_twse_r[find_col(df_twse_r, ["營業收入-去年同月增減(%)"])]),
-            "CumYoY": to_num(df_twse_r[cum_col_l]) if cum_col_l else np.nan,
-        }
-    ).drop_duplicates(subset=["Code"])
-
-    twse_all = twse_p.merge(twse_v, on="Code", how="inner").merge(twse_r, on="Code", how="inner")
-
-    twse_chip, valid_chip_dates = fetch_twse_multiday_chips(TRUST_LOOKBACK_DAYS)
-    twse_all = twse_all.merge(twse_chip, on="Code", how="left")
-
-    print("2/5 正在讀取上櫃（TPEx）全市場股價、估值、營收、近 5 日投信與官方注意／處置公告...")
     tpex_base = "https://www.tpex.org.tw/openapi/v1"
-    tpex_all = pd.DataFrame()
-    tpex_status = "正常"
 
-    try:
-        df_tpex_p = pd.DataFrame(fetch_json(f"{tpex_base}/tpex_mainboard_daily_close_quotes"))
-        df_tpex_v = pd.DataFrame(fetch_json(f"{tpex_base}/tpex_mainboard_peratio_analysis"))
-        df_tpex_r = pd.DataFrame(fetch_json(f"{tpex_base}/mopsfin_t187ap05_O"))
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        f_twse_q = pool.submit(fetch_twse_latest_daily_quotes)
+        f_twse_v = pool.submit(fetch_json, f"{twse_base}/exchangeReport/BWIBBU_ALL")
+        f_twse_r = pool.submit(fetch_json, f"{twse_base}/opendata/t187ap05_L")
+        f_twse_chip = pool.submit(fetch_twse_multiday_chips, TRUST_LOOKBACK_DAYS)
+        f_tpex_p = pool.submit(fetch_json, f"{tpex_base}/tpex_mainboard_daily_close_quotes")
+        f_tpex_v = pool.submit(fetch_json, f"{tpex_base}/tpex_mainboard_peratio_analysis")
+        f_tpex_r = pool.submit(fetch_json, f"{tpex_base}/mopsfin_t187ap05_O")
+        f_shares = pool.submit(fetch_issued_shares_table)
+        f_alerts = pool.submit(fetch_exchange_alerts)
 
-        tp_val_col = find_col_optional(df_tpex_p, ["TransactionAmount", "TradeValue"])
-        tp_chg_col = find_col_optional(df_tpex_p, ["Change"])
-        tp_op_col = find_col_optional(df_tpex_p, ["Open", "OpeningPrice"])
-        tp_hi_col = find_col_optional(df_tpex_p, ["High", "HighestPrice"])
-        tp_lo_col = find_col_optional(df_tpex_p, ["Low", "LowestPrice"])
-        tp_dt_col = find_col_optional(df_tpex_p, ["Date"])
-        tpex_quote_date = _roc_to_iso_date(df_tpex_p[tp_dt_col].iloc[0]) if (tp_dt_col and not df_tpex_p.empty) else ""
+        twse_q, twse_quote_date, twse_quote_src = f_twse_q.result()
+        df_twse_v = pd.DataFrame(f_twse_v.result())
+        df_twse_r = pd.DataFrame(f_twse_r.result())
+        twse_chip, valid_chip_dates = f_twse_chip.result()
+        f_tpex_chip = pool.submit(fetch_tpex_multiday_chips, valid_chip_dates, tpex_base)
 
-        tpex_p = pd.DataFrame(
+        twse_p = twse_q.copy()
+        twse_p["Market"] = "上市"
+        twse_p["Suffix"] = ".TW"
+        twse_p = twse_p[twse_p["Code"].str.fullmatch(r"\d{4}", na=False)]
+        twse_p["TradeValue"] = twse_p["TradeValue"].fillna(twse_p["Close"] * twse_p["TradeVolume"])
+
+        twse_v = pd.DataFrame(
             {
-                "Code": df_tpex_p[find_col(df_tpex_p, ["SecuritiesCompanyCode", "Code"])].astype(str).str.strip(),
-                "Name": df_tpex_p[find_col(df_tpex_p, ["CompanyName", "Name"])].astype(str).str.strip(),
-                "Open": to_num(df_tpex_p[tp_op_col]) if tp_op_col else np.nan,
-                "High": to_num(df_tpex_p[tp_hi_col]) if tp_hi_col else np.nan,
-                "Low": to_num(df_tpex_p[tp_lo_col]) if tp_lo_col else np.nan,
-                "Close": to_num(df_tpex_p[find_col(df_tpex_p, ["Close", "ClosingPrice"])]),
-                "TradeVolume": to_num(df_tpex_p[find_col(df_tpex_p, ["TradingShares", "TradeVolume"])]),
-                "TradeValue": to_num(df_tpex_p[tp_val_col]) if tp_val_col else np.nan,
-                "Change": to_num(df_tpex_p[tp_chg_col]) if tp_chg_col else np.nan,
-                "QuoteDate": tpex_quote_date,
-                "Market": "上櫃",
-                "Suffix": ".TWO",
+                "Code": df_twse_v["Code"].astype(str).str.strip(),
+                "PEratio": to_num(df_twse_v["PEratio"]),
+                "DividendYield": to_num(df_twse_v["DividendYield"]),
             }
         ).drop_duplicates(subset=["Code"])
 
-        tpex_p = tpex_p[tpex_p["Code"].str.fullmatch(r"\d{4}", na=False)]
-        tpex_p["TradeValue"] = tpex_p["TradeValue"].fillna(tpex_p["Close"] * tpex_p["TradeVolume"])
-
-        tpex_v = pd.DataFrame(
+        cum_col_l = find_col_optional(df_twse_r, ["累計營業收入-前期比較增減(%)"])
+        twse_r = pd.DataFrame(
             {
-                "Code": df_tpex_v[find_col(df_tpex_v, ["SecuritiesCompanyCode", "Code"])].astype(str).str.strip(),
-                "PEratio": to_num(df_tpex_v[find_col(df_tpex_v, ["PriceEarningRatio", "PEratio"])]),
-                "DividendYield": to_num(df_tpex_v[find_col(df_tpex_v, ["YieldRatio", "DividendYield"])]),
+                "Code": df_twse_r[find_col(df_twse_r, ["公司代號", "SecuritiesCompanyCode"])].astype(str).str.strip(),
+                "RevYoY": to_num(df_twse_r[find_col(df_twse_r, ["營業收入-去年同月增減(%)"])]),
+                "CumYoY": to_num(df_twse_r[cum_col_l]) if cum_col_l else np.nan,
             }
         ).drop_duplicates(subset=["Code"])
 
-        cum_col_o = find_col_optional(df_tpex_r, ["累計營業收入-前期比較增減(%)"])
-        tpex_r = pd.DataFrame(
-            {
-                "Code": df_tpex_r[find_col(df_tpex_r, ["公司代號", "SecuritiesCompanyCode"])].astype(str).str.strip(),
-                "RevYoY": to_num(df_tpex_r[find_col(df_tpex_r, ["營業收入-去年同月增減(%)"])]),
-                "CumYoY": to_num(df_tpex_r[cum_col_o]) if cum_col_o else np.nan,
-            }
-        ).drop_duplicates(subset=["Code"])
+        twse_all = twse_p.merge(twse_v, on="Code", how="inner").merge(twse_r, on="Code", how="inner").merge(twse_chip, on="Code", how="left")
 
-        tpex_all = tpex_p.merge(tpex_v, on="Code", how="inner").merge(tpex_r, on="Code", how="inner")
+        tpex_all = pd.DataFrame()
+        tpex_status = "正常"
+        try:
+            df_tpex_p = pd.DataFrame(f_tpex_p.result())
+            df_tpex_v = pd.DataFrame(f_tpex_v.result())
+            df_tpex_r = pd.DataFrame(f_tpex_r.result())
 
-        tpex_chip = fetch_tpex_multiday_chips(valid_chip_dates, tpex_base)
-        tpex_all = tpex_all.merge(tpex_chip, on="Code", how="left")
-    except Exception as e:
-        tpex_status = f"暫時無法連線（已略過上櫃，僅篩選上市）: {e}"
-        print(f"警告：{tpex_status}")
+            tp_val_col = find_col_optional(df_tpex_p, ["TransactionAmount", "TradeValue"])
+            tp_chg_col = find_col_optional(df_tpex_p, ["Change"])
+            tp_op_col = find_col_optional(df_tpex_p, ["Open", "OpeningPrice"])
+            tp_hi_col = find_col_optional(df_tpex_p, ["High", "HighestPrice"])
+            tp_lo_col = find_col_optional(df_tpex_p, ["Low", "LowestPrice"])
+            tp_dt_col = find_col_optional(df_tpex_p, ["Date"])
+            tpex_quote_date = _roc_to_iso_date(df_tpex_p[tp_dt_col].iloc[0]) if (tp_dt_col and not df_tpex_p.empty) else ""
+
+            tpex_p = pd.DataFrame(
+                {
+                    "Code": df_tpex_p[find_col(df_tpex_p, ["SecuritiesCompanyCode", "Code"])].astype(str).str.strip(),
+                    "Name": df_tpex_p[find_col(df_tpex_p, ["CompanyName", "Name"])].astype(str).str.strip(),
+                    "Open": to_num(df_tpex_p[tp_op_col]) if tp_op_col else np.nan,
+                    "High": to_num(df_tpex_p[tp_hi_col]) if tp_hi_col else np.nan,
+                    "Low": to_num(df_tpex_p[tp_lo_col]) if tp_lo_col else np.nan,
+                    "Close": to_num(df_tpex_p[find_col(df_tpex_p, ["Close", "ClosingPrice"])]),
+                    "TradeVolume": to_num(df_tpex_p[find_col(df_tpex_p, ["TradingShares", "TradeVolume"])]),
+                    "TradeValue": to_num(df_tpex_p[tp_val_col]) if tp_val_col else np.nan,
+                    "Change": to_num(df_tpex_p[tp_chg_col]) if tp_chg_col else np.nan,
+                    "QuoteDate": tpex_quote_date,
+                    "Market": "上櫃",
+                    "Suffix": ".TWO",
+                }
+            ).drop_duplicates(subset=["Code"])
+            tpex_p = tpex_p[tpex_p["Code"].str.fullmatch(r"\d{4}", na=False)]
+            tpex_p["TradeValue"] = tpex_p["TradeValue"].fillna(tpex_p["Close"] * tpex_p["TradeVolume"])
+
+            tpex_v = pd.DataFrame(
+                {
+                    "Code": df_tpex_v[find_col(df_tpex_v, ["SecuritiesCompanyCode", "Code"])].astype(str).str.strip(),
+                    "PEratio": to_num(df_tpex_v[find_col(df_tpex_v, ["PriceEarningRatio", "PEratio"])]),
+                    "DividendYield": to_num(df_tpex_v[find_col(df_tpex_v, ["YieldRatio", "DividendYield"])]),
+                }
+            ).drop_duplicates(subset=["Code"])
+
+            cum_col_o = find_col_optional(df_tpex_r, ["累計營業收入-前期比較增減(%)"])
+            tpex_r = pd.DataFrame(
+                {
+                    "Code": df_tpex_r[find_col(df_tpex_r, ["公司代號", "SecuritiesCompanyCode"])].astype(str).str.strip(),
+                    "RevYoY": to_num(df_tpex_r[find_col(df_tpex_r, ["營業收入-去年同月增減(%)"])]),
+                    "CumYoY": to_num(df_tpex_r[cum_col_o]) if cum_col_o else np.nan,
+                }
+            ).drop_duplicates(subset=["Code"])
+
+            tpex_chip = f_tpex_chip.result()
+            tpex_all = tpex_p.merge(tpex_v, on="Code", how="inner").merge(tpex_r, on="Code", how="inner").merge(tpex_chip, on="Code", how="left")
+        except Exception as e:
+            tpex_status = f"暫時無法連線（已略過上櫃，僅篩選上市）: {e}"
+            print(f"警告：{tpex_status}")
+
+        shares_df = f_shares.result()
+        notice_codes, punish_codes = f_alerts.result()
 
     all_stocks = pd.concat([twse_all, tpex_all], ignore_index=True)
-
-    # 併入真總市值（億元）
-    shares_df = fetch_issued_shares_table()
     all_stocks = all_stocks.merge(shares_df, on="Code", how="left")
     all_stocks["MarketCapBillion"] = (all_stocks["Close"] * all_stocks["SharesIssued"]) / 1e8
-
-    # 併入官方注意／處置股名單
-    notice_codes, punish_codes = fetch_exchange_alerts()
     all_stocks["IsNotice"] = all_stocks["Code"].isin(notice_codes)
     all_stocks["IsPunish"] = all_stocks["Code"].isin(punish_codes)
 
@@ -1417,42 +1383,34 @@ def evaluate_market_regime(market_info: dict) -> dict:
 # 7. 衛星部位：三階段漏斗（真市值龍頭池 ＋ 技術與處置濾網 ＋ FinMind 財報/融資體檢）
 # ==========================================
 def fetch_upcoming_exdiv_30d(days_ahead: int = 30) -> dict[str, str]:
-    """抓取 TWSE（TWT48U_ALL）與 TPEx（tpex_exright_prepost）未來 30 天內除權息預告"""
+    """併發抓取 TWSE（TWT48U_ALL）與 TPEx（tpex_exright_prepost）未來 N 天內除權息預告"""
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     start_str = now_tw.date().strftime("%Y-%m-%d")
     end_str = (now_tw.date() + datetime.timedelta(days=days_ahead)).strftime("%Y-%m-%d")
     exdiv_map: dict[str, str] = {}
 
-    try:
-        rows_l = fetch_json("https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL", retries=2, delay=2)
-        for r in rows_l:
-            code = str(r.get("Code", "")).strip()
-            ex_dt = _roc_to_iso_date(r.get("Date", ""))
-            if not (code and ex_dt and start_str <= ex_dt <= end_str):
+    specs = [
+        ("https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL", "Code", "Date", "Exdividend"),
+        ("https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost", "SecuritiesCompanyCode", "ExRrightsExDividendDate", "ExRrightsExDividend"),
+    ]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futs = {pool.submit(fetch_json, url, 2, 1.0): (ck, dk, kk) for url, ck, dk, kk in specs}
+        for fut in as_completed(futs):
+            ck, dk, kk = futs[fut]
+            try:
+                for r in fut.result():
+                    code = str(r.get(ck, "")).strip()
+                    ex_dt = _roc_to_iso_date(r.get(dk, ""))
+                    if not (code and ex_dt and start_str <= ex_dt <= end_str):
+                        continue
+                    kind = str(r.get(kk, "除權息")).strip() or "除權息"
+                    if kind in ("息", "權", "權息"):
+                        kind = f"除{kind}"
+                    cash = pd.to_numeric(str(r.get("CashDividend", "")).replace(",", ""), errors="coerce")
+                    cash_txt = f"({float(cash):.2f}元)" if (pd.notna(cash) and float(cash) > 0) else ""
+                    exdiv_map[code] = f"📅 {ex_dt} {kind}{cash_txt}"
+            except Exception:
                 continue
-            kind = str(r.get("Exdividend", "除權息")).strip() or "除權息"
-            if kind in ("息", "權", "權息"):
-                kind = f"除{kind}"
-            cash = pd.to_numeric(str(r.get("CashDividend", "")).replace(",", ""), errors="coerce")
-            cash_txt = f"({float(cash):.2f}元)" if (pd.notna(cash) and float(cash) > 0) else ""
-            exdiv_map[code] = f"📅 {ex_dt} {kind}{cash_txt}"
-    except Exception:
-        pass
-
-    try:
-        rows_o = fetch_json("https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost", retries=2, delay=2)
-        for r in rows_o:
-            code = str(r.get("SecuritiesCompanyCode", "")).strip()
-            ex_dt = _roc_to_iso_date(r.get("ExRrightsExDividendDate", ""))
-            if not (code and ex_dt and start_str <= ex_dt <= end_str):
-                continue
-            kind = str(r.get("ExRrightsExDividend", "除權息")).strip() or "除權息"
-            cash = pd.to_numeric(str(r.get("CashDividend", "")).replace(",", ""), errors="coerce")
-            cash_txt = f"({float(cash):.2f}元)" if (pd.notna(cash) and float(cash) > 0) else ""
-            exdiv_map[code] = f"📅 {ex_dt} {kind}{cash_txt}"
-    except Exception:
-        pass
-
     return exdiv_map
 
 
@@ -2484,23 +2442,27 @@ def render_html_report(
 
 
 def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
-    """執行完整 v4.2b 雙引擎選股流程，匯出 CSV、HTML 週報與結構化 JSON 摘要"""
+    """執行完整 v4.5 雙引擎選股流程（高併發重疊 IO），匯出 CSV、HTML 週報與結構化 JSON 摘要"""
     load_dotenv_file()
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
-    market_info = load_market_data()
-    regime = evaluate_market_regime(market_info)
-    real_holdings = load_long_term_holdings(LONG_TERM_HOLDINGS_FILE)
-    prev_sat_codes, prev_snap_dt = load_previous_satellite_holdings(HISTORY_DIR, real_holdings=real_holdings)
-    sat_picks, sat_filter_note = select_satellite_stocks(
-        market_info["all_stocks"],
-        regime,
-        market_info["chip_days_count"],
-        prev_sat_codes=prev_sat_codes,
-    )
-    exdiv_map = fetch_upcoming_exdiv_30d(days_ahead=30)
-    tdcc_map, tdcc_date = fetch_tdcc_major_holders()
+    # 背景預抓除權息與 TDCC 大戶表，與行情／Yahoo 報價完全重疊執行
+    with ThreadPoolExecutor(max_workers=3) as bg_pool:
+        f_exdiv = bg_pool.submit(fetch_upcoming_exdiv_30d, 30)
+        f_tdcc = bg_pool.submit(fetch_tdcc_major_holders)
+        market_info = load_market_data()
+        regime = evaluate_market_regime(market_info)
+        real_holdings = load_long_term_holdings(LONG_TERM_HOLDINGS_FILE)
+        prev_sat_codes, prev_snap_dt = load_previous_satellite_holdings(HISTORY_DIR, real_holdings=real_holdings)
+        sat_picks, sat_filter_note = select_satellite_stocks(
+            market_info["all_stocks"],
+            regime,
+            market_info["chip_days_count"],
+            prev_sat_codes=prev_sat_codes,
+        )
+        exdiv_map = f_exdiv.result()
+        tdcc_map, tdcc_date = f_tdcc.result()
     display_df, stats = build_portfolio_table(regime, sat_picks, exdiv_map=exdiv_map, tdcc_map=tdcc_map)
     rebalance_plan = build_rebalance_action_plan(real_holdings, display_df, market_info, regime, exdiv_map=exdiv_map)
 
@@ -2532,7 +2494,7 @@ def run_picker(output_dir: str = ".", ai_brief_html: str | None = None) -> dict:
 
     now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
     summary_payload = {
-        "version": "4.4",
+        "version": "4.5",
         "generated_at_tw": now_tw.strftime("%Y-%m-%d %H:%M:%S"),
         "is_rebalance_week": 14 <= now_tw.day <= 20,
         "prev_snapshot_date": prev_snap_dt,

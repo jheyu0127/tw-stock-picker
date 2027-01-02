@@ -8,7 +8,7 @@
 
 | 類別 | 檔案 | 功能說明 |
 | :--- | :--- | :--- |
-| **核心共用與統計驗證** | `core/config.py`、`core/validation.py` | 統一 `.env`、台股升降檔位、民國日期轉換，以及 AFML 組合淨化交叉驗證（CPCV）、回測過度擬合機率（PBO）、平減夏普比率（DSR）、非重疊事件去重與分割斷層清理 |
+| **核心共用與統計驗證** | `core/config.py`、`core/http.py`、`core/validation.py` | 統一 `.env`、台股升降檔位、Keep-Alive 連線池與 15 分鐘跨腳本執行期快取，以及 AFML 組合淨化交叉驗證（CPCV）、PBO、DSR 與分割斷層清理 |
 | **官方交易日曆 (2026–2027)** | `tw_calendar.py`、`tw_trading_days_2027.csv`、`tw_trading_days_2027.json` | 逐筆核對 TWSE 官方 API（2026 年 243 交易日、2027 年 242 交易日），支援 `TW_CALENDAR_STRICT=1` 嚴格模式與一鍵匯出年度交易日表 |
 | **長線雙引擎 (v4.5)** | `free_tw_all_picker.py` | 50% `0050` 遲滯擇時（`±1.5%`）＋ 50% 龍頭 **Skip-5** 品質動能（60% 含 25% R²）＋ 持續月營收（40%），前 10 名續抱緩衝 |
 | **長線績效對帳** | `track_performance.py` | 依 `history/picks_*.csv` 還原逐期真實對帳，輸出 `performance_chart.png` 與 `performance_summary.csv` |
@@ -17,7 +17,7 @@
 | **自選 ETF 追蹤** | `etf_tracker.py` | 專屬追蹤 `00406A`、`00919`、`0050` 之 MA20/60/120 位階、ETF 專屬 0.1% 稅率損益與 30 日除息預告 |
 | **AI 質化研究員** | `ai_stock_agent.py` | 選用模組：整合近 14 日新聞與官方注意／處置公告嵌入 `report.html` |
 | **信件寄送器** | `send_report_email.py` | Gmail SMTP (SSL 465 / STARTTLS 587) 寄出 HTML 報表與附件，支援 `--to` 指定收件人 |
-| **10 年嚴格實證驗證** | `model_validation_v5.py`、`model_upgrade_eval_v5.py`、`model_final_ablation_v5.py`、`backtest_lab.py`、`robustness_audit.py` | 10 年（2017–2026）寬母體 PIT 動態入池、嚴格 T+1 開盤進出、0.20% 單邊滑價、CPCV/PBO/DSR 與 Anchored Purged Walk-Forward 檢定 |
+| **10 年嚴格實證驗證** | `model_validation_v5.py`、`backtest_lab.py`、`robustness_audit.py` | 10 年（2017–2026）寬母體 PIT 動態入池、嚴格 T+1 開盤進出、0.20% 單邊滑價與 CPCV/PBO/DSR 驗證 |
 | **自動化單元測試** | `tests/` + `.github/workflows/ci_tests.yml` | 每次 push / PR 自動驗證 2026–2027 交易日曆、防重疊統計邏輯、v4.0 出場監控與 Web App 資料轉換 |
 
 ---

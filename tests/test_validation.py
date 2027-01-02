@@ -84,6 +84,22 @@ class TestValidationAndConfig(unittest.TestCase):
         self.assertEqual(roc_to_iso("1160104"), "2027-01-04")
         self.assertEqual(roc_to_iso("bad"), "")
 
+    def test_http_runtime_cache_hits_memory(self) -> None:
+        from unittest import mock
+        from core import http as chttp
+
+        chttp._MEM_CACHE.clear()
+        fake_resp = mock.MagicMock()
+        fake_resp.json.return_value = {"ok": True}
+        fake_resp.raise_for_status.return_value = None
+        with mock.patch.object(chttp.HTTP_SESSION, "get", return_value=fake_resp) as m_get:
+            r1 = chttp.fetch_json("https://example.invalid/test_cache_unit", retries=1, ttl_sec=60)
+            r2 = chttp.fetch_json("https://example.invalid/test_cache_unit", retries=1, ttl_sec=60)
+        self.assertEqual(r1, {"ok": True})
+        self.assertEqual(r2, {"ok": True})
+        self.assertEqual(m_get.call_count, 1)  # 第二次直接命中快取，不重發 HTTP
+        chttp._MEM_CACHE.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

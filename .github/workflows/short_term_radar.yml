@@ -45,7 +45,6 @@ jobs:
 
       - name: 安裝所需套件（含輕量 CPU 版 PyTorch 與 Kronos-mini 依賴）
         run: |
-          python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.5.1" || pip install "torch==2.5.1"
           pip install -r requirements_kronos.txt
