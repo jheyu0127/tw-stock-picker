@@ -50,7 +50,7 @@ jobs:
           fi
           python short_term_exit_monitor.py
           SHOULD_SEND=$(python -c "import json; d=json.load(open('short_term_exit_summary.json', encoding='utf-8')); print('true' if (d.get('holding_count', 0) > 0 or d.get('has_urgent_alerts') or '${{ github.event_name }}' == 'workflow_dispatch') else 'false')")
-          MAIL_SUBJ=$(python -c "import json; d=json.load(open('short_term_exit_summary.json', encoding='utf-8')); dt='${{ steps.tw_date.outputs.today }}'; print(f'【{dt}台股短期出場警報】' if d.get('has_urgent_alerts') else f'【{dt}台股短期盤後持股損益】')")
+          MAIL_SUBJ=$(python -c "import json; d=json.load(open('short_term_exit_summary.json', encoding='utf-8')); dt='${{ steps.tw_date.outputs.today }}'; warn='⚠️[資料警示] ' if d.get('data_health', {}).get('total_issues', 0) > 0 else ''; base=f'【{dt}台股短期出場警報】' if d.get('has_urgent_alerts') else f'【{dt}台股短期盤後持股損益】'; print(f'{warn}{base}')")
           echo "should_send=$SHOULD_SEND" >> "$GITHUB_OUTPUT"
           echo "mail_subject=$MAIL_SUBJ" >> "$GITHUB_OUTPUT"
 

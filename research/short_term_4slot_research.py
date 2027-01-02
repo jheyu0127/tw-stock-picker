@@ -23,6 +23,13 @@
   .\.venv\Scripts\python.exe -u short_term_4slot_research.py
 """
 
+import sys
+from pathlib import Path as _BootstrapPath
+
+for _p in (str(_BootstrapPath(__file__).resolve().parent.parent), str(_BootstrapPath(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import datetime
 import json
 import pickle
@@ -39,7 +46,7 @@ import pandas as pd
 import robustness_audit as ra
 import walkforward_10y_3factor_eval as wf
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = BASE_DIR / "backtest_cache"
 OUT_JSON = BASE_DIR / "short_term_4slot_research_report.json"
 OUT_CHART = BASE_DIR / "short_term_4slot_chart.png"

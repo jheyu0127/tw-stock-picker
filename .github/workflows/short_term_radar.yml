@@ -67,9 +67,18 @@ jobs:
             echo "should_send=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          python etf_tracker.py || true
-          python short_term_exit_monitor.py || true
+          rm -f workflow_step_warnings.json
+          if ! python etf_tracker.py; then
+            echo "::warning::etf_tracker.py 執行失敗，已寫入報表資料健康度警示"
+            python -c "from pathlib import Path; from core.health import append_workflow_step_warning; append_workflow_step_warning(Path('.'), 'etf_tracker.py', '盤前 ETF 追蹤子步驟執行失敗', severity='error', impact='早報底部將缺少或延遲更新長線 ETF 持股總覽')"
+          fi
+          if ! python short_term_exit_monitor.py; then
+            echo "::warning::short_term_exit_monitor.py 執行失敗，已寫入報表資料健康度警示"
+            python -c "from pathlib import Path; from core.health import append_workflow_step_warning; append_workflow_step_warning(Path('.'), 'short_term_exit_monitor.py', '盤前短線持股損益檢核子步驟執行失敗', severity='error', impact='早報底部將缺少或延遲更新短線持股出場狀態')"
+          fi
           python short_term_scanner.py
+          HAS_WARN=$(python -c "import json; d=json.load(open('short_term_summary.json', encoding='utf-8')); print('true' if d.get('has_data_warnings') else 'false')")
+          echo "has_data_warnings=$HAS_WARN" >> "$GITHUB_OUTPUT"
           # 每日台股交易日皆寄送盤前雷達（多頭寄實單、空頭寄觀察名單＋個人持股總覽，不因空頭避險靜音）
           echo "should_send=true" >> "$GITHUB_OUTPUT"
 
@@ -92,7 +101,7 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "【${{ steps.tw_date.outputs.today }}台股短期】"
+          subject: "${{ steps.scan.outputs.has_data_warnings == 'true' && '⚠️[資料警示] ' || '' }}【${{ steps.tw_date.outputs.today }}台股短期】"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Short-Term Radar <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://short_term_report.html

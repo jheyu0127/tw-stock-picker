@@ -15,6 +15,13 @@ r"""FinMind 台股深度籌碼因子 — 4 年嚴格無前視偏誤實證回測�
   .\.venv\Scripts\python.exe -u finmind_chip_eval.py
 """
 
+import sys
+from pathlib import Path as _BootstrapPath
+
+for _p in (str(_BootstrapPath(__file__).resolve().parent.parent), str(_BootstrapPath(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import json
 import os
 import pickle
@@ -31,7 +38,7 @@ import free_tw_all_picker as picker
 import kronos_monthly_eval as kme
 import short_term_backtest as stb
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = BASE_DIR / "backtest_cache"
 CHIP_CACHE_FILE = CACHE_DIR / "finmind_chips_4y_n120.pkl"
 REPORT_FILE = CACHE_DIR / "finmind_chip_eval_report.json"

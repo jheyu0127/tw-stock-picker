@@ -1,8 +1,8 @@
-"""台股雙引擎量化選股系統 — Google Antigravity SDK AI 質化分析 Agent。
+r"""台股雙引擎量化選股系統 — Google Antigravity SDK AI 質化分析 Agent。
 
 定位與紀律分工：
 - 量化引擎（free_tw_all_picker.py / track_performance.py）負責大盤主開關、三因子排名、
-  相關性去重與零股試算，嚴守 5 年回測驗證紀律。
+  相關性去重與零股試算，嚴守實證紀律。
 - AI Agent 負責整合量化結果、免費 Google News 繁體中文近 14 天即時新聞、以及證交所／
   櫃買中心官方「注意股／處置股」公告，產出可執行的「本週質化分析與風險雷達」，並自動
   嵌入 report.html 週報中。
@@ -30,23 +30,22 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote
 
-import requests
-
 import free_tw_all_picker as picker
 import track_performance as tracker
+from core.config import DEFAULT_HTTP_HEADERS as HTTP_HEADERS
 from core.config import load_dotenv_file
+from core.data import fetch_json, fetch_text
+from core.logging_utils import get_logger
 
 BASE_DIR = Path(__file__).resolve().parent
-HTTP_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-}
+logger = get_logger("ai_stock_agent")
 
 
 # ==========================================
 # 1. 免費即時新聞（Google News RSS）與官方注意／處置股公告抓取
 # ==========================================
 def fetch_exchange_alerts() -> dict[str, dict]:
-    """抓取證交所（TWSE）與櫃買中心（TPEx）官方即時注意股／處置股清單"""
+    """抓取證交所（TWSE）與櫃買中心（TPEx）官方即時注意股／處置股清單。"""
     alerts: dict[str, dict] = {}
     endpoints = [
         ("twse_notice", "https://openapi.twse.com.tw/v1/announcement/notice", ["Code"], "注意股", ["TradingInfo", "NumberOfAnnouncement"]),
@@ -55,12 +54,9 @@ def fetch_exchange_alerts() -> dict[str, dict]:
         ("tpex_punish", "https://www.tpex.org.tw/openapi/v1/tpex_disposal_information", ["SecuritiesCompanyCode", "Code"], "處置股", ["DispositionPeriod", "DispositionReasons"]),
     ]
 
-    for _, url, code_keys, label, detail_keys in endpoints:
+    for key, url, code_keys, label, detail_keys in endpoints:
         try:
-            resp = requests.get(url, headers=HTTP_HEADERS, timeout=12)
-            if resp.status_code != 200:
-                continue
-            rows = resp.json()
+            rows = fetch_json(url, retries=2, delay=1.0, timeout=12.0)
             if not isinstance(rows, list):
                 continue
             for item in rows:
@@ -77,26 +73,24 @@ def fetch_exchange_alerts() -> dict[str, dict]:
                     entry["tags"].append(label)
                 if detail_parts:
                     entry["details"].append(" / ".join(detail_parts)[:140])
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("抓取官方警示清單 %s 失敗：%s", key, exc)
             continue
     return alerts
 
 
 def fetch_google_news_rss(code: str, name: str, limit: int = 5, days: int = 14) -> list[dict]:
-    """透過免費 Google News 台灣繁體中文 RSS 抓取個股近 N 日即時財經新聞標題"""
+    """透過免費 Google News 台灣繁體中文 RSS 抓取個股近 N 日即時財經新聞標題。"""
     query = f"{code} {name} when:{days}d"
     url = f"https://news.google.com/rss/search?q={quote(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
     headlines: list[dict] = []
     try:
-        resp = requests.get(url, headers=HTTP_HEADERS, timeout=12)
-        if resp.status_code != 200:
-            return headlines
-        root = ET.fromstring(resp.text)
+        xml_text = fetch_text(url, retries=2, delay=1.0, timeout=12.0, headers=HTTP_HEADERS)
+        root = ET.fromstring(xml_text)
         for item in root.findall(".//item")[: limit * 2]:
             title = (item.findtext("title") or "").strip()
             if not title:
                 continue
-            # 過濾掉與個股代號／簡稱無關的雜訊新聞
             if (code not in title) and (name not in title):
                 continue
             pub_raw = (item.findtext("pubDate") or "").strip()
@@ -105,13 +99,13 @@ def fetch_google_news_rss(code: str, name: str, limit: int = 5, days: int = 14) 
                 try:
                     dt = email.utils.parsedate_to_datetime(pub_raw)
                     pub_date = dt.strftime("%Y-%m-%d")
-                except Exception:
-                    pass
+                except (TypeError, ValueError) as exc:
+                    logger.debug("解析新聞日期失敗（%s）：%s", pub_raw, exc)
             headlines.append({"date": pub_date, "title": title})
             if len(headlines) >= limit:
                 break
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("抓取 Google News RSS（%s %s）失敗：%s", code, name, exc)
     return headlines
 
 
@@ -338,7 +332,7 @@ def build_agent_config(api_key: str, enable_tools: bool = True):
     from google.antigravity import LocalAgentConfig
     from google.antigravity.hooks import policy
 
-    kwargs = {
+    kwargs: dict[str, object] = {
         "api_key": api_key,
         "system_instructions": SYSTEM_INSTRUCTIONS,
     }

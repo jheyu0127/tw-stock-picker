@@ -35,6 +35,12 @@ short_term_perf_summary.json
 kronos_eval_*.json
 kronos_eval_*.csv
 upgrade_summary_email.html
+workflow_step_warnings.json
+etf_tracker_summary.json
+etf_tracker_report.html
+reports/live_vs_backtest_*.html
+.mypy_cache/
+.ruff_cache/
 
 # 作業系統與編輯器暫存檔
 .DS_Store

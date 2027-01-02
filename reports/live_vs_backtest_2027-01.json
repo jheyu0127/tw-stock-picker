@@ -1,0 +1,123 @@
+{
+  "report_month": "2027-01",
+  "generated_at_tw": "2027-01-02 12:02:00",
+  "oos_holdout_start": "2027-01-01",
+  "overall_status": "INSUFFICIENT_SAMPLE",
+  "freeze_audit": {
+    "oos_holdout_start": "2027-01-01",
+    "dev_sample_window": "2017-07-01 ~ 2026-12-31",
+    "all_frozen_intact": true,
+    "long_term": {
+      "frozen_fingerprint": "ddd939dd6e128092",
+      "live_fingerprint": "ddd939dd6e128092",
+      "intact": true,
+      "diffs": []
+    },
+    "short_term": {
+      "frozen_fingerprint": "06efa758fcff8945",
+      "live_fingerprint": "06efa758fcff8945",
+      "intact": true,
+      "diffs": []
+    }
+  },
+  "long_term": {
+    "status": "INSUFFICIENT_SAMPLE",
+    "summary_note": "2027+ 樣本外長線快照累計 0 期（全部 4 期，檢定門檻 12 期），持續累積未碰觸實盤紀錄。",
+    "baseline": {
+      "strategy_name": "長線雙引擎 v4.5 (Skip-5)",
+      "backtest_window": "2017-07 ~ 2026-12",
+      "cagr_pct": 21.34,
+      "cagr_rebalance_day_std_pct": 2.6,
+      "mdd_pct": -31.33,
+      "sharpe": 0.95,
+      "dsr": 1.0,
+      "calmar": 0.69,
+      "benchmark_0050_cagr_pct": 20.69,
+      "benchmark_0050_mdd_pct": -33.83,
+      "min_oos_months_for_eval": 6,
+      "min_oos_snapshots_for_eval": 12
+    },
+    "snapshots_total": 4,
+    "snapshots_oos_2027_plus": 0,
+    "first_snapshot": "2026-12-19",
+    "latest_snapshot": "2026-12-27",
+    "realized_trades": {
+      "count": 1,
+      "oos_count": 0,
+      "win_rate_pct": 100.0,
+      "avg_return_pct": 0.95,
+      "median_return_pct": 0.95,
+      "profit_factor": 99.0,
+      "total_pnl_twd": 122,
+      "worst_trade_pct": 0.95,
+      "best_trade_pct": 0.95,
+      "avg_hold_days": 5.0
+    },
+    "tracked_performance": {
+      "strategy_total_return_pct": null,
+      "benchmark_total_return_pct": null,
+      "strategy_mdd_pct": null,
+      "periods": null
+    }
+  },
+  "short_term": {
+    "status": "INSUFFICIENT_SAMPLE",
+    "summary_note": "實盤結清樣本僅 4 筆（達標門檻 15 筆；歷史訊號追蹤 0 筆），尚未具統計檢定力，嚴禁因少數樣本任意調參。",
+    "baseline": {
+      "strategy_name": "短線波段 v4.0 (W2+M2)",
+      "backtest_window": "2017-07 ~ 2026-12",
+      "cagr_pct": 12.27,
+      "cagr_ci95_pct": [
+        0.93,
+        28.88
+      ],
+      "mdd_pct": -34.98,
+      "sharpe": 0.65,
+      "profit_factor": 1.4,
+      "expectancy_per_trade_pct": 1.26,
+      "wf_oos_cagr_pct": 12.61,
+      "wf_oos_mdd_pct": -24.85,
+      "wf_oos_sharpe": 0.65,
+      "expected_win_rate_pct": 52.0,
+      "min_oos_trades_for_eval": 15
+    },
+    "snapshots_total": 4,
+    "snapshots_oos_2027_plus": 0,
+    "first_snapshot": "2026-12-24",
+    "latest_snapshot": "2026-12-31",
+    "realized_trades_all": {
+      "count": 4,
+      "oos_count": 0,
+      "win_rate_pct": 25.0,
+      "avg_return_pct": -5.12,
+      "median_return_pct": -4.8,
+      "profit_factor": 0.19,
+      "total_pnl_twd": -2090,
+      "worst_trade_pct": -15.58,
+      "best_trade_pct": 4.71,
+      "avg_hold_days": 5.8
+    },
+    "realized_trades_oos_2027_plus": {
+      "count": 0,
+      "oos_count": 0,
+      "win_rate_pct": null,
+      "avg_return_pct": null,
+      "median_return_pct": null,
+      "profit_factor": null,
+      "total_pnl_twd": 0,
+      "worst_trade_pct": null,
+      "best_trade_pct": null,
+      "avg_hold_days": null
+    },
+    "signal_tracker": {
+      "snapshots": 4,
+      "evaluated_trades": 0,
+      "win_rate_pct": null,
+      "avg_net_return_pct": null
+    },
+    "drift_vs_baseline": {
+      "expectancy_diff_pct": -6.38,
+      "profit_factor_diff": -1.21
+    }
+  }
+}

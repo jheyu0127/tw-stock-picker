@@ -17,6 +17,13 @@ Top 200 雙防雷 當沖<45% & 借券<3%、相關係數 <= 0.70 去重）下，�
   - short_term_v31_chart.png
 """
 
+import sys
+from pathlib import Path as _BootstrapPath
+
+for _p in (str(_BootstrapPath(__file__).resolve().parent.parent), str(_BootstrapPath(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import datetime
 import json
 import pickle
@@ -33,7 +40,7 @@ import pandas as pd
 import short_term_4slot_research as r4
 import walkforward_10y_3factor_eval as wf
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = BASE_DIR / "backtest_cache"
 OUT_JSON = BASE_DIR / "short_term_v31_research_report.json"
 OUT_CHART = BASE_DIR / "short_term_v31_chart.png"

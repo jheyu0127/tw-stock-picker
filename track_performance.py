@@ -3,32 +3,27 @@ import glob
 import json
 import os
 import re
-import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from urllib.parse import quote
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import requests
 import yfinance as yf
 
-warnings.filterwarnings("ignore")
+from core.data import extract_ohlcv, fetch_yahoo_chart_direct
+from core.logging_utils import get_logger
 
-_YF_SESSION = requests.Session()
-_YF_SESSION.headers.update(
-    {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    }
-)
+warnings.filterwarnings("ignore")
+logger = get_logger("track_performance")
 
 # ==========================================
-# 1. 對帳參數設定（對齊 v4.0 / v4.1 實戰交易規則）
+# 1. 對帳參數設定（對齊 v4.0 / v4.5 實戰交易規則）
 # ==========================================
 HISTORY_DIR = "history"          # 存放每週 CSV 的資料夾
 INITIAL_CAPITAL = 100000.0       # 模擬起算本金（新台幣 10 萬元）
@@ -54,18 +49,13 @@ def plot_equity_curve(curve_points: list[dict], output_path: str = "performance_
     strat = cdf["Strategy"]
     bench = cdf["Bench0050"]
 
-    # 繪製策略淨值與 0050 買進持有基準線
-    ax.plot(dates, strat, label="Dual-Engine Strategy (v4.3)", color="#1d4ed8", linewidth=2.4, marker="o", markersize=5)
+    ax.plot(dates, strat, label="Dual-Engine Strategy (v4.5)", color="#1d4ed8", linewidth=2.4, marker="o", markersize=5)
     ax.plot(dates, bench, label="0050 Buy & Hold", color="#64748b", linewidth=2.0, linestyle="--", marker="s", markersize=4)
 
-    # 超額報酬區間著色（領先填淺藍、落後填淺紅）
     ax.fill_between(dates, strat, bench, where=(strat >= bench), interpolate=True, color="#3b82f6", alpha=0.12)
     ax.fill_between(dates, strat, bench, where=(strat < bench), interpolate=True, color="#ef4444", alpha=0.10)
-
-    # 基準線（初始本金 100,000 元）
     ax.axhline(INITIAL_CAPITAL, color="#94a3b8", linewidth=1.0, linestyle=":")
 
-    # 標註最新一期數值
     last_d = dates.iloc[-1]
     last_s = strat.iloc[-1]
     last_b = bench.iloc[-1]
@@ -88,7 +78,6 @@ def plot_equity_curve(curve_points: list[dict], output_path: str = "performance_
         color="#475569",
     )
 
-    # 座標軸與標題樣式（維持英文標籤以避免雲端伺服器中文字型缺字）
     ax.set_title("Real-Time Equity Curve: Dual-Engine Strategy vs 0050", fontsize=13, fontweight="bold", color="#0f172a", pad=12)
     ax.set_ylabel("Portfolio Value (TWD)", fontsize=10, color="#334155")
     ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{x:,.0f}"))
@@ -131,45 +120,15 @@ def to_yf_ticker(code: str, market: str) -> str:
 
 
 def _fetch_single_adj_close(ticker: str, start_ts: int, end_ts: int) -> pd.Series:
-    """透過 Yahoo v8 Chart API 抓取單檔還原收盤價（adjclose），避開 curl_cffi 連線異常"""
-    encoded = quote(ticker, safe="")
-    urls = [
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{encoded}?period1={start_ts}&period2={end_ts}&interval=1d",
-        f"https://query2.finance.yahoo.com/v8/finance/chart/{encoded}?period1={start_ts}&period2={end_ts}&interval=1d",
-    ]
-    for attempt in range(3):
-        try:
-            resp = _YF_SESSION.get(urls[attempt % 2], timeout=12)
-            if resp.status_code != 200:
-                time.sleep(0.3)
-                continue
-            results = resp.json().get("chart", {}).get("result")
-            if not results:
-                return pd.Series(dtype=float)
-            res = results[0]
-            timestamps = res.get("timestamp")
-            if not timestamps:
-                return pd.Series(dtype=float)
-            indicators = res.get("indicators", {})
-            adj_list = indicators.get("adjclose") or []
-            adj_vals = adj_list[0].get("adjclose") if adj_list else None
-            raw_vals = (indicators.get("quote") or [{}])[0].get("close")
-            close_vals = adj_vals if (adj_vals and any(v is not None for v in adj_vals)) else raw_vals
-            if not close_vals:
-                return pd.Series(dtype=float)
-            tz_name = res.get("meta", {}).get("exchangeTimezoneName", "Asia/Taipei")
-            idx = pd.to_datetime(timestamps, unit="s", utc=True).tz_convert(tz_name).normalize().tz_localize(None)
-            s = pd.Series(pd.to_numeric(close_vals, errors="coerce"), index=idx).dropna()
-            s = s[~s.index.duplicated(keep="last")].sort_index()
-            if not s.empty:
-                return s
-        except Exception:
-            time.sleep(0.4)
-    return pd.Series(dtype=float)
+    """透過 core.data.fetch_yahoo_chart_direct 抓取單檔還原收盤價（含統一重試與快取）。"""
+    df = fetch_yahoo_chart_direct(ticker, start_ts=start_ts, end_ts=end_ts, retries=3)
+    if df.empty or "Close" not in df.columns:
+        return pd.Series(dtype=float)
+    return df["Close"].dropna()
 
 
 def fetch_close_table(tickers: list[str], start_date: str) -> pd.DataFrame:
-    """高速下載多檔歷史還原收盤價（優先使用 Yahoo v8 Chart API，失敗時降級 yfinance）"""
+    """高速下載多檔歷史還原收盤價（統一委派 core.data Yahoo v8，失敗時降級 yfinance）。"""
     if not tickers:
         return pd.DataFrame()
     start_dt = pd.to_datetime(start_date) - pd.Timedelta(days=10)
@@ -188,21 +147,24 @@ def fetch_close_table(tickers: list[str], start_date: str) -> pd.DataFrame:
                 s = fut.result()
                 if not s.empty:
                     series_map[tk] = s
-            except Exception:
-                continue
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("對帳抓取 %s 歷史收盤價失敗：%s", tk, exc)
 
     if series_map:
         close_df = pd.DataFrame(series_map).sort_index()
         return close_df.ffill()
 
-    # 備援降級：使用 yfinance
+    logger.warning("Yahoo v8 批次收盤全數空白，降級使用 yfinance.download")
     raw = yf.download(tickers, start=start_dt.strftime("%Y-%m-%d"), auto_adjust=True, progress=False, threads=False)
     if raw is None or raw.empty:
         return pd.DataFrame()
     if isinstance(raw.columns, pd.MultiIndex):
         close_df = raw["Close"].copy()
     else:
-        close_df = raw[["Close"]].copy()
+        extracted = extract_ohlcv(raw)
+        if extracted.empty:
+            return pd.DataFrame()
+        close_df = extracted[["Close"]].copy()
         close_df.columns = [tickers[0]]
     if getattr(close_df.index, "tz", None) is not None:
         close_df.index = close_df.index.tz_localize(None)

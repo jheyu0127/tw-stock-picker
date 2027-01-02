@@ -140,9 +140,12 @@ def fetch_twse_holidays(year: int, timeout: float = 10.0) -> frozenset[str] | No
 
 
 def _load_cache() -> dict[str, list[str]]:
+    if not CACHE_FILE.exists():
+        return {}
     try:
         return json.loads(CACHE_FILE.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
+    except (OSError, ValueError) as exc:
+        print(f"提示：休市表快取讀取失敗（{exc}），將改以官方 API 重新抓取", file=sys.stderr)
         return {}
 
 
@@ -151,11 +154,11 @@ def _save_cache(year: int, holidays: frozenset[str]) -> None:
         data = _load_cache()
         data[str(year)] = sorted(holidays)
         CACHE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception as e:  # noqa: BLE001
-        print(f"提示：休市表快取寫入失敗（{e}）", file=sys.stderr)
+    except OSError as exc:
+        print(f"提示：休市表快取寫入失敗（{exc}）", file=sys.stderr)
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _resolve_year(year: int) -> tuple[frozenset[str], bool]:
     """回傳 (休市日集合, 是否為可信官方資料)"""
     if year in _STATIC_HOLIDAYS:
@@ -194,7 +197,7 @@ def holidays_for_year(year: int) -> frozenset[str]:
     return holidays
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _warn_once(year: int, msg: str) -> None:
     warnings.warn(msg, RuntimeWarning, stacklevel=3)
     print(f"⚠️ {msg}", file=sys.stderr)
@@ -319,7 +322,7 @@ def trading_days_in_year(year: int) -> int:
 
 
 def today_tw() -> datetime.date:
-    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)).date()
+    return (datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=8)).date()
 
 
 def _cli_check(today: datetime.date) -> int:

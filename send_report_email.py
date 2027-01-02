@@ -51,7 +51,7 @@ def send_report(
     if not report_path.exists():
         raise FileNotFoundError(f"找不到週報檔案：{report_path}，請先執行 free_tw_all_picker.py。")
 
-    now_tw = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=8)
+    now_tw = datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     is_short = "short_term" in report_path.name.lower()
     default_subj = f"【{today_str}台股短期】" if is_short else f"【{today_str}台股周報長線v4.5 選股趨勢TOP4】"

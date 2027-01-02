@@ -1,0 +1,5 @@
+# 開發、靜態檢查（Lint）與型別檢查（Type Checking）相依套件
+-r requirements.txt
+ruff==0.17.8
+mypy==2.5.0
+types-requests==2.33.0.20261030

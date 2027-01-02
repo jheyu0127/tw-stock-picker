@@ -44,7 +44,11 @@ jobs:
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TW_CALENDAR_STRICT: "1"
-        run: python free_tw_all_picker.py
+        run: |
+          rm -f workflow_step_warnings.json
+          python free_tw_all_picker.py
+          HAS_WARN=$(python -c "import json; d=json.load(open('picks_summary.json', encoding='utf-8')); print('true' if d.get('data_health', {}).get('total_issues', 0) > 0 else 'false')")
+          echo "has_data_warnings=$HAS_WARN" >> "$GITHUB_OUTPUT"
 
       - name: 暫存本期選股快照並執行歷史對帳繪圖
         id: track_perf
@@ -52,7 +56,9 @@ jobs:
         run: |
           mkdir -p history
           cp tw_all_free_picks.csv "history/picks_${{ steps.tw_date.outputs.today }}.csv"
-          python track_performance.py --rebalance-mode policy
+          if ! python track_performance.py --rebalance-mode policy; then
+            echo "::warning::track_performance.py 歷史對帳繪圖失敗，週報將不含對帳折線圖附件"
+          fi
           if [ -f "performance_chart.png" ]; then
             echo "attachments=tw_all_free_picks.csv,performance_chart.png" >> "$GITHUB_OUTPUT"
           else
@@ -74,7 +80,9 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           if [ -n "$GEMINI_API_KEY" ]; then
-            pip install google-antigravity || true
+            if ! pip install google-antigravity; then
+              echo "::warning::google-antigravity 套件安裝失敗，改由內建數據備援模式產出質化摘要"
+            fi
             python ai_stock_agent.py --mode report --optional
           else
             echo "未設定 GEMINI_API_KEY Secret，略過 AI 質化分析步驟。"
@@ -89,7 +97,7 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "【${{ steps.tw_date.outputs.today }}台股周報長線v4.5 選股趨勢TOP4】"
+          subject: "${{ steps.picker.outputs.has_data_warnings == 'true' && '⚠️[資料警示] ' || '' }}【${{ steps.tw_date.outputs.today }}台股周報長線v4.5 選股趨勢TOP4】"
           to: ${{ secrets.MAIL_TO }}
           from: "GitHub Stock Bot <${{ secrets.MAIL_USERNAME }}>"
           html_body: file://report.html

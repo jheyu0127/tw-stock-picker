@@ -17,6 +17,13 @@
   .\.venv\Scripts\python.exe short_term_backtest.py
 """
 
+import sys
+from pathlib import Path as _BootstrapPath
+
+for _p in (str(_BootstrapPath(__file__).resolve().parent.parent), str(_BootstrapPath(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import argparse
 import datetime
 import json
@@ -34,7 +41,7 @@ import pandas as pd
 import free_tw_all_picker as picker
 from core.validation import sanitize_corporate_action_splits
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = BASE_DIR / "backtest_cache"
 
 INITIAL_CAPITAL = 100000.0
