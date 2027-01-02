@@ -1,9 +1,9 @@
 {
-  "syncedAt": "2027-01-02 15:17:35",
+  "syncedAt": "2027-01-02 15:33:41",
   "repo": "jheyu0127/tw-stock-picker",
   "summary": {
     "importedTrades": 11,
-    "watchlistCount": 20
+    "watchlistCount": 22
   },
   "records": [
     {
@@ -340,17 +340,18 @@
       "unit": "lot",
       "qty": 0,
       "shares": 0,
-      "price": 282.5,
-      "date": "2026-12-31",
+      "price": 285.5,
+      "date": "2027-01-02",
       "reasons": [
         "short_term"
       ],
       "confidence": 3,
       "sentDates": [
+        "2027-01-02",
         "2026-12-31",
         "2026-12-29"
       ],
-      "meta": "短線發送（共發送 2 次：2026-12-31, 2026-12-29）｜🔥 M｜動能營收領頭 (2026-12-31)｜買區 277.0～282.5｜停利 308.0｜停損 260.5",
+      "meta": "短線發送（共發送 3 次：2027-01-02, 2026-12-31, 2026-12-29）｜🌊 W2｜強勢五日淺回檔 (2027-01-02)｜買區 281.0～286.5｜停利 329.0｜停損 255.5",
       "createdAt": 0
     },
     {
@@ -363,18 +364,63 @@
       "unit": "lot",
       "qty": 0,
       "shares": 0,
-      "price": 175.0,
-      "date": "2026-12-31",
+      "price": 174.5,
+      "date": "2027-01-02",
       "reasons": [
         "short_term"
       ],
       "confidence": 3,
       "sentDates": [
+        "2027-01-02",
         "2026-12-31",
         "2026-12-30",
         "2026-12-29"
       ],
-      "meta": "短線發送（共發送 3 次：2026-12-31, 2026-12-30, 2026-12-29）｜🔥 M｜動能營收領頭 (2026-12-31)｜買區 172.5～174.5｜停利 187.5｜停損 161.5",
+      "meta": "短線發送（共發送 4 次：2027-01-02, 2026-12-31, 2026-12-30, 2026-12-29）｜🔥 M2｜風險調整品質動能 (2027-01-02)｜買區 172.5～174.5｜停利 201.0｜停損 156.0",
+      "createdAt": 0
+    },
+    {
+      "id": "gh-watch-1476",
+      "source": "github",
+      "strategy": "short",
+      "code": "1476",
+      "name": "儒鴻",
+      "action": "watch",
+      "unit": "lot",
+      "qty": 0,
+      "shares": 0,
+      "price": 388.0,
+      "date": "2027-01-02",
+      "reasons": [
+        "short_term"
+      ],
+      "confidence": 3,
+      "sentDates": [
+        "2027-01-02"
+      ],
+      "meta": "短線發送（共發送 1 次：2027-01-02）｜🌊 W2｜強勢五日淺回檔 (2027-01-02)｜買區 381.5～389.5｜停利 447.0｜停損 347.0",
+      "createdAt": 0
+    },
+    {
+      "id": "gh-watch-9933",
+      "source": "github",
+      "strategy": "short",
+      "code": "9933",
+      "name": "中鼎",
+      "action": "watch",
+      "unit": "lot",
+      "qty": 0,
+      "shares": 0,
+      "price": 59.5,
+      "date": "2027-01-02",
+      "reasons": [
+        "short_term"
+      ],
+      "confidence": 3,
+      "sentDates": [
+        "2027-01-02"
+      ],
+      "meta": "短線發送（共發送 1 次：2027-01-02）｜🌊 W2｜強勢五日淺回檔 (2027-01-02)｜買區 58.5～59.7｜停利 68.6｜停損 53.2",
       "createdAt": 0
     },
     {
@@ -753,10 +799,10 @@
       "name": "聚陽",
       "sector": "radar",
       "strategy": "short",
-      "price": 282.5,
-      "latestDate": "2026-12-31",
-      "sentCount": 2,
-      "note": "🔥 M｜動能營收領頭 (2026-12-31)｜買區 277.0～282.5｜停利 308.0｜停損 260.5",
+      "price": 285.5,
+      "latestDate": "2027-01-02",
+      "sentCount": 3,
+      "note": "🌊 W2｜強勢五日淺回檔 (2027-01-02)｜買區 281.0～286.5｜停利 329.0｜停損 255.5",
       "tags": [
         "radar",
         "radar_short"
@@ -767,10 +813,38 @@
       "name": "中華電",
       "sector": "radar",
       "strategy": "short",
-      "price": 175.0,
-      "latestDate": "2026-12-31",
-      "sentCount": 3,
-      "note": "🔥 M｜動能營收領頭 (2026-12-31)｜買區 172.5～174.5｜停利 187.5｜停損 161.5",
+      "price": 174.5,
+      "latestDate": "2027-01-02",
+      "sentCount": 4,
+      "note": "🔥 M2｜風險調整品質動能 (2027-01-02)｜買區 172.5～174.5｜停利 201.0｜停損 156.0",
+      "tags": [
+        "radar",
+        "radar_short"
+      ]
+    },
+    {
+      "code": "1476",
+      "name": "儒鴻",
+      "sector": "radar",
+      "strategy": "short",
+      "price": 388.0,
+      "latestDate": "2027-01-02",
+      "sentCount": 1,
+      "note": "🌊 W2｜強勢五日淺回檔 (2027-01-02)｜買區 381.5～389.5｜停利 447.0｜停損 347.0",
+      "tags": [
+        "radar",
+        "radar_short"
+      ]
+    },
+    {
+      "code": "9933",
+      "name": "中鼎",
+      "sector": "radar",
+      "strategy": "short",
+      "price": 59.5,
+      "latestDate": "2027-01-02",
+      "sentCount": 1,
+      "note": "🌊 W2｜強勢五日淺回檔 (2027-01-02)｜買區 58.5～59.7｜停利 68.6｜停損 53.2",
       "tags": [
         "radar",
         "radar_short"
