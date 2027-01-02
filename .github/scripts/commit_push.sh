@@ -29,10 +29,56 @@ fi
 
 git commit -m "$msg"
 
+generated_files=(
+  "docs/synced_data.json"
+  "docs/synced_data.js"
+  "docs/tw-stock-picker-mobile.html"
+)
+
+resolve_generated_conflicts() {
+  local conflicted
+  conflicted="$(git diff --name-only --diff-filter=U || true)"
+  if [ -z "$conflicted" ]; then
+    return 1
+  fi
+  local f
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    local is_gen=0
+    local g
+    for g in "${generated_files[@]}"; do
+      if [ "$f" = "$g" ]; then
+        is_gen=1
+        break
+      fi
+    done
+    if [ "$is_gen" -eq 0 ]; then
+      echo "偵測到非自動生成檔案衝突：${f}"
+      return 1
+    fi
+  done <<< "$conflicted"
+
+  if [ -f "build_webapp_data.py" ] && command -v python >/dev/null 2>&1; then
+    echo "自動重建 Web App 生成檔案以解決衝突..."
+    python build_webapp_data.py
+  else
+    git checkout --theirs -- "${generated_files[@]}"
+  fi
+  git add -- "${generated_files[@]}"
+  GIT_EDITOR=true git rebase --continue
+}
+
 for attempt in 1 2 3 4 5; do
-  if git pull --rebase --autostash && git push; then
-    echo "推送成功（第 ${attempt} 次）。"
-    exit 0
+  if git pull --rebase --autostash; then
+    if git push; then
+      echo "推送成功（第 ${attempt} 次）。"
+      exit 0
+    fi
+  else
+    if resolve_generated_conflicts && git push; then
+      echo "衝突已自動重建解決並推送成功（第 ${attempt} 次）。"
+      exit 0
+    fi
   fi
   echo "推送失敗，${attempt}/5 次，$((attempt * 5)) 秒後重試..."
   git rebase --abort 2>/dev/null || true
